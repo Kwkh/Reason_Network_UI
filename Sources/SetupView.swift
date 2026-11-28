@@ -159,8 +159,8 @@ struct SetupView: View {
                         .popover(isPresented: $help) {
                             VStack(alignment: .leading, spacing: 14) {
                                 Text(L10n.text("如何连接")).font(.headline)
-                                Text(L10n.text("向队友获取 Network 邀请链接；邀请方需保持在线。同一身份的新机器可使用原机器生成的一次性代码。"))
-                                Text(L10n.text("配置会为已安装的代理添加官方 MCP / hooks，并设置后台服务。已有 Network 不会被替换。"))
+                                Text(L10n.text("粘贴队友发来的邀请链接。加入时，邀请方需在线。"))
+                                Text(L10n.text("在新 Mac 上沿用原身份，请输入原 Mac 生成的一次性代码。"))
                                 Link(L10n.text("官方说明"), destination: URL(string: "https://reasonmachines.com/network")!)
                             }.font(.system(size: 12)).padding(20).frame(width: 300)
                         }

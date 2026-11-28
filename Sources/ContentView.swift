@@ -741,8 +741,8 @@ private struct ConversationSidebar: View {
     private struct DeviceRemoval { let device: Device; let network: String; let team: String }
     @State private var removal: DeviceRemoval?
     @State private var removeFailure: InterfaceMessage?
-    @State private var confirmingLeave = false
-    @State private var leaveTarget: Directory?
+    private struct LeaveTarget: Identifiable { let id: String; let name: String }
+    @State private var leaveTarget: LeaveTarget?
     @State private var leaveFailure: InterfaceMessage?
 
     @State private var toggledGroups: Set<[String]> = []
@@ -954,8 +954,9 @@ private struct ConversationSidebar: View {
                         Divider()
                         Button(role: .destructive) {
                             settingsOpen = false
-                            leaveTarget = model.directory
-                            confirmingLeave = true
+                            if let directory = model.directory, let id = directory.networkID {
+                                leaveTarget = LeaveTarget(id: id, name: directory.team?.nonEmpty ?? L10n.text("当前 Network"))
+                            }
                         } label: {
                             Label(L10n.text("退出当前 Network"), systemImage: "rectangle.portrait.and.arrow.right")
                                 .foregroundStyle(.red)
@@ -1010,17 +1011,15 @@ private struct ConversationSidebar: View {
         .alert(L10n.text("无法移除设备"), isPresented: Binding(get: { removeFailure != nil }, set: { if !$0 { removeFailure = nil } })) {
             Button(L10n.text("好"), role: .cancel) {}
         } message: { Text(removeFailure?.text ?? "") }
-        .alert(L10n.text("退出当前 Network？"), isPresented: $confirmingLeave, presenting: leaveTarget) { target in
-            Button(L10n.text("取消"), role: .cancel) {}
-            Button(L10n.text("退出 Network"), role: .destructive) {
-                guard let id = target.networkID else { return }
+        .sheet(item: $leaveTarget) { target in
+            LeaveNetworkConfirmation(name: target.name, cancel: { leaveTarget = nil }) {
+                leaveTarget = nil
                 Task {
-                    do { try await model.leaveNetwork(id) }
+                    do { try await model.leaveNetwork(target.id) }
                     catch { leaveFailure = InterfaceMessage { SetupInput.redacted(error.localizedDescription) } }
                 }
             }
-        } message: { target in
-            Text(L10n.format("这台 Mac 上的所有会话都会与「%@」断开。本机聊天记录会保留，重新加入同一个 Network 后可以继续查看。", target.team ?? L10n.text("当前 Network")))
+            .presentationBackground(Color(nsColor: .windowBackgroundColor))
         }
         .alert(L10n.text("无法退出 Network"), isPresented: Binding(get: { leaveFailure != nil }, set: { if !$0 { leaveFailure = nil } })) {
             Button(L10n.text("好"), role: .cancel) {}
@@ -1081,6 +1080,66 @@ private struct ConversationSidebar: View {
             .contentShape(Rectangle())
         }.buttonStyle(.plain).help(session.titleHelp)
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct LeaveNetworkConfirmation: View {
+    let name: String
+    let cancel: () -> Void
+    let leave: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(L10n.format("退出「%@」？", name))
+                .font(.system(size: 17, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 14) {
+                summary("影响范围", "这台 Mac 上的所有会话都会退出该 Network。")
+                summary("聊天记录", "记录保留在本机，重新加入后可查看。")
+            }
+            HStack(spacing: 6) {
+                Button(role: .cancel, action: cancel) {
+                    Text(L10n.text("取消")).frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(role: .destructive, action: leave) {
+                    Text(L10n.text("退出 Network")).frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(ActionStyle())
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 20)
+        .frame(width: 260, alignment: .leading)
+        .background(Color.primary.opacity(0.06))
+    }
+
+    private struct ActionStyle: ButtonStyle {
+        @Environment(\.colorScheme) private var scheme
+
+        func makeBody(configuration: Configuration) -> some View {
+            let destructive = configuration.role == .destructive
+            let tint: Color = destructive ? Color(nsColor: .systemRed) : .primary
+            let opacity = destructive ? 0.18 : (scheme == .dark ? 0.12 : 0.08)
+            configuration.label
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(minHeight: 30)
+                .background(tint.opacity(opacity + (configuration.isPressed ? 0.08 : 0)), in: Capsule())
+                .contentShape(Capsule())
+        }
+    }
+
+    private func summary(_ heading: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L10n.text(heading))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(L10n.text(detail))
+                .font(.system(size: 13))
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

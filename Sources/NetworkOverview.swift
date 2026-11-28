@@ -187,11 +187,8 @@ private struct WorkspaceOverviewPage: View {
                                 }
                             }
                         }
-                    }
-                    .safeAreaInset(edge: .bottom, alignment: .leading) {
                         if directory.managesNetwork == true, let item = workspaces.selection, item.id == directory.networkID {
                             Button(L10n.text("解散 Network…"), role: .destructive) { dissolution = item }
-                                .padding(.top, 16)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,7 +212,8 @@ private struct WorkspaceOverviewPage: View {
         } message: { Text(failure?.text ?? "") }
         .sheet(item: $archive) { NetworkArchiveView(workspace: $0) }
         .sheet(item: $adding) { WorkspaceForm(action: $0, person: model.directory?.person ?? NSUserName()) }
-        .frame(width: 540, height: 510)
+        .frame(width: 540)
+        .frame(minHeight: 0, idealHeight: 540, maxHeight: 540)
         .networkSheetBackground()
     }
 
@@ -235,10 +233,21 @@ private struct WorkspaceOverviewPage: View {
         let addressCounts = Dictionary(grouping: directory.sessions, by: \.address).mapValues(\.count)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(includeOffline ? L10n.text("全部会话") : L10n.text("在线会话")).font(.headline)
+                Text(L10n.text("会话")).font(.headline)
                 Spacer()
-                Button(includeOffline ? L10n.text("只看在线") : L10n.text("查看全部")) { includeOffline.toggle() }
-                    .buttonStyle(.link)
+                Menu {
+                    Picker(L10n.text("会话"), selection: $includeOffline) {
+                        Text(L10n.text("全部会话")).tag(true)
+                        Text(L10n.text("仅看在线")).tag(false)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    Text(includeOffline ? L10n.text("全部会话") : L10n.text("仅看在线"))
+                        .font(.headline.weight(.regular))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
             if sessions.isEmpty {
                 Text(includeOffline ? L10n.text("暂无已知会话") : L10n.text("暂无在线会话")).foregroundStyle(.secondary)
