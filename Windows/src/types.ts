@@ -131,6 +131,7 @@ export interface BackendInfo {
   path: string;
   version: string;
   source: string;
+  codexCli: string | null;
 }
 
 export interface NativeEntry {

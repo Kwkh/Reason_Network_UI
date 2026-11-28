@@ -64,7 +64,8 @@ Debug 构建也不弹控制台窗口；需要在终端看 Rust 输出时，临�
 
 空状态的「检查环境」或概览里的「环境配置」打开向导：
 
-- 显示后台路径、版本和来源（环境变量 / 安装包内置 / 仓库构建 / PATH）；
+- 显示后台路径、版本和来源（环境变量 / 安装包内置 / 仓库构建 / PATH），
+  以及自动发现的 Codex CLI 路径（未发现时提示唤醒不可用）；
 - 用 `app-integrations <后台>` 列出已接入的 Codex、Claude Code、Gemini CLI、dsh；
 - 显示 Network、本机会话和原生会话目录数量；
 - 用 `setup --dry-run` 展示将要写入的配置，点「配置本机工具…」后还要再点一次
@@ -72,9 +73,13 @@ Debug 构建也不弹控制台窗口；需要在终端看 Rust 输出时，临�
 
 ## 真实 Codex 联调
 
-Microsoft Store（MSIX）版 Codex 自带的 CLI 不在 PATH 里，后台的 `find_bin` 不会
-自动发现它。需要唤醒（`resume_queued`）或联调时，把 `REASON_NETWORK_CODEX_BIN`
-指向实际可执行文件：
+客户端会自动查找 Codex CLI：`REASON_NETWORK_CODEX_BIN` → PATH → 应用执行别名
+（`%LOCALAPPDATA%\Microsoft\WindowsApps\codex.exe`）→ AppX 注册表中的
+`PackageRootFolder`（取版本最高的 `OpenAI.Codex_*_x64__*`）。找到后给后台注入
+`REASON_NETWORK_CODEX_BIN`，Store（MSIX）版 Codex 默认就能使用唤醒；环境配置
+向导会显示发现结果。
+
+需要临时换一个 CLI 时，显式设置环境变量（优先于自动发现）：
 
 ```powershell
 $codex = Get-ChildItem 'C:\Program Files\WindowsApps' -Directory -Filter 'OpenAI.Codex_*_x64__*' |
@@ -82,6 +87,9 @@ $codex = Get-ChildItem 'C:\Program Files\WindowsApps' -Directory -Filter 'OpenAI
   ForEach-Object { Join-Path $_.FullName 'app\resources\codex.exe' }
 $env:REASON_NETWORK_CODEX_BIN = $codex
 ```
+
+已经运行的 daemon 不会重新读取环境变量；换路径或首次升级到带自动发现的版本后，
+重启后台（安装包升级会自动结束 daemon）才会生效。
 
 `Tests\codex-e2e.ps1` 会在临时目录里搭隔离环境（只复制已登录的 `auth.json`，不改
 真实 Codex 配置），依次验证登录复用、Network 初始化、`setup --no-service` 写入 MCP
@@ -163,11 +171,9 @@ npm run tauri:build
 - 工作区支持新建/加入/切换/删除；归档未提供。删除会先结束该工作区的 daemon 再删目录，
   主工作区和 `~/.reason` 其它数据不受影响。
 - 工作区只接受原生 agent 会话（Codex、Claude Code、Gemini CLI、dsh）。概览「本机会话接入」可以把会话接入其它已加入的 Network（主工作区或独立工作区），接入后会话会同时出现在两边；`listen`/终端这类 `cli` 会话仍只能在主工作区登记。
-- 不做环境配置向导；这些仍在原工具与后台侧完成。
-- 多工作区切换依赖 `~/.reason/workspaces` 下已有的数据库；在主工作区创建/加入
-  Network 已支持，概览里的 Network 菜单可切换已有工作区，工作区可先用 CLI 入网
-  （见 `../WINDOWS.md`）。
+- 主工作区可以直接新建/加入 Network；独立工作区可在概览里新建、加入、切换和删除，
+  归档未提供（见 `../WINDOWS.md`）。
 - Windows 的 Codex 控制套接字是 WinSock AF_UNIX：`resume_queued` 在阻塞线程里用
   `uds_windows` + 同步 WebSocket 客户端完成 `initialize`/`thread/resume`；连接失败时
-  仍回落到“消息已排队，打开原线程即可继续”。真实 Codex 的端到端唤醒尚需手工联调。
-- 完整安装包、自动更新和安装器内置后台在后续阶段。
+  仍回落到“消息已排队，打开原线程即可继续”。客户端会自动发现 Store 版 Codex CLI；
+  真实 Codex 的端到端唤醒尚需手工联调。

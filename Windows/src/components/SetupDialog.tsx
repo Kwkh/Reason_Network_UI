@@ -128,6 +128,25 @@ export default function SetupDialog({ snapshot, onClose }: Props) {
                 <CheckIcon size={14} />
                 <span className="setup-version">{info.version}</span>
               </div>
+              <div className="setup-row">
+                <TerminalIcon size={14} />
+                <span className="setup-key">Codex CLI</span>
+                <span
+                  className={info.codexCli ? "setup-value" : "setup-value setup-missing"}
+                  title={
+                    info.codexCli ??
+                    "未发现 Codex CLI；唤醒需要设置 REASON_NETWORK_CODEX_BIN"
+                  }
+                >
+                  {info.codexCli ?? "未发现（唤醒不可用）"}
+                </span>
+              </div>
+              {!info.codexCli && (
+                <p className="setup-hint">
+                  Microsoft Store 版 Codex 的 CLI 会自动识别；其它安装方式可把
+                  REASON_NETWORK_CODEX_BIN 指向 codex.exe。
+                </p>
+              )}
             </>
           ) : (
             <p className="setup-muted">{busy ? "正在检查后台…" : "未找到后台。"}</p>

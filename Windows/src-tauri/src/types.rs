@@ -168,6 +168,8 @@ pub struct BackendInfo {
     pub version: String,
     /// 环境变量、安装包内置、仓库构建或 PATH。
     pub source: String,
+    /// 自动发现的 Codex CLI；未发现时为 None，唤醒只会在手动设置环境变量后可用。
+    pub codex_cli: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

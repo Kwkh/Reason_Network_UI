@@ -86,6 +86,14 @@ fn backend_command(bin: &Path, home: &Path, args: &[&str]) -> Command {
         .env("REASON_NETWORK_NO_TRAY", "1")
         // 固定测试构建不跟随上游自动更新。
         .env("REASON_NETWORK_NO_UPDATE", "1");
+    // Store（MSIX）版 Codex 的 CLI 不在 PATH 里；发现后交给后台做唤醒。
+    // 用户设置的路径存在就原样继承，不覆盖；设置错误时才用自动发现结果兜底。
+    let configured = std::env::var_os("REASON_NETWORK_CODEX_BIN").map(PathBuf::from);
+    if !configured.as_deref().is_some_and(Path::is_file) {
+        if let Some(codex) = crate::codex::cli_path() {
+            command.env("REASON_NETWORK_CODEX_BIN", codex);
+        }
+    }
     // 与 macOS 客户端一致：只有工作区 daemon 带 LOCAL_PARTICIPATION。
     if home != store::primary_home().as_path() {
         command.env("REASON_NETWORK_LOCAL_PARTICIPATION", "1");
@@ -972,6 +980,7 @@ pub async fn backend_info() -> Result<BackendInfo, String> {
             path: path.to_string_lossy().to_string(),
             version: String::from_utf8_lossy(&output.stdout).trim().to_string(),
             source: backend_source(&path),
+            codex_cli: crate::codex::cli_path().map(|path| path.to_string_lossy().to_string()),
         })
     })
     .await
@@ -1062,5 +1071,29 @@ mod tests {
         assert!(native_session_payload("codex:", "codex", "probe", "/tmp").is_err());
         assert!(native_session_payload("codex:abc", "claude-code", "probe", "/tmp").is_err());
         assert!(native_session_payload("codex:abc", "codex", "probe", "/tmp").is_ok());
+    }
+
+    /// 后台命令必须把自动发现的 Codex CLI 传给子进程，唤醒才找得到它。
+    #[cfg(windows)]
+    #[test]
+    fn backend_command_injects_codex_cli() {
+        if std::env::var_os("REASON_NETWORK_CODEX_BIN").is_some() {
+            return; // 外部显式设置时不做覆盖，也不适合在这个测试里断言。
+        }
+        let Some(codex) = crate::codex::cli_path() else {
+            return; // 本机没装 Codex 时无从断言。
+        };
+        let output = super::backend_command(
+            std::path::Path::new(r"C:\Windows\System32\cmd.exe"),
+            &std::env::temp_dir(),
+            &["/c", "echo", "%REASON_NETWORK_CODEX_BIN%"],
+        )
+        .output()
+        .expect("运行 cmd.exe");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout.trim().to_lowercase(),
+            codex.to_string_lossy().to_lowercase()
+        );
     }
 }

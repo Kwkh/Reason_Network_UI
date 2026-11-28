@@ -49,8 +49,14 @@ function Find-CodexCli {
     }
     $command = Get-Command codex -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
-    $apps = Get-ChildItem 'C:\Program Files\WindowsApps' -Directory -Filter 'OpenAI.Codex_*_x64__*' -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending
+    try {
+        $apps = Get-ChildItem 'C:\Program Files\WindowsApps' -Directory -Filter 'OpenAI.Codex_*_x64__*' -ErrorAction Stop |
+            Sort-Object Name -Descending
+    }
+    catch {
+        Write-Warning "无法读取 C:\Program Files\WindowsApps（$($_.Exception.Message)）。若已安装 Store 版 Codex，请手动设置 REASON_NETWORK_CODEX_BIN。"
+        $apps = @()
+    }
     foreach ($app in $apps) {
         $exe = Join-Path $app.FullName 'app\resources\codex.exe'
         if (Test-Path $exe) { return $exe }

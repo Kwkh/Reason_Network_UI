@@ -66,7 +66,8 @@ Windows toast 需要 AppUserModelID：客户端启动时显式设置，安装包
 `REASON_NETWORK_LOCAL_PARTICIPATION=1`），成功后写 `workspace-id`。暂停/恢复使用
 daemon 协议的 `set_session_participation`。这些操作没有 CLI 子命令，客户端直接连
 `\\.\pipe\reason-network-<FNV-1a(home)>` 发一行 JSON，并校验管道对端 PID 与
-`daemon.lock` 一致，因此不需要额外引擎补丁。归档/删除工作区尚未提供。
+`daemon.lock` 一致，因此不需要额外引擎补丁。工作区可以在概览里删除（两次确认，
+先结束该工作区 daemon 再删目录）；归档未提供。
 
 ### 接入本机 Codex 并登记会话
 
@@ -88,6 +89,14 @@ macOS 源码）。随后打开 Codex 原对话，在对话里要求把当前会�
 `codex queue --resume` 返回 resume 警告时才走这条兜底；失败仍回落到“消息已排队，
 打开原线程即可继续”。补丁带一个 mock AF_UNIX WebSocket 服务端的测试，不依赖真实
 Codex 也能验证握手和请求/响应。
+
+**Codex CLI 自动发现：** Microsoft Store（MSIX）版 Codex 自带的 CLI 不在 PATH 里。
+客户端启动后台前会按 `REASON_NETWORK_CODEX_BIN` → PATH → 应用执行别名 →
+AppX 注册表（`PackageRootFolder`，取版本最高的 `OpenAI.Codex_*_x64__*`）的顺序
+查找 `codex.exe`，发现后注入 `REASON_NETWORK_CODEX_BIN`；环境配置向导会显示
+“Codex CLI”路径或“未发现”。普通用户通常无权枚举 `C:\Program Files\WindowsApps`，
+所以注册表是 Store 版的主要来源；用户显式设置的环境变量始终优先。已经运行的
+daemon 不会重新读取环境变量，升级或重启后台后生效。
 
 **多 Network 联调：** 概览里可以直接新建/加入独立工作区，不需要手动准备目录。需要
 用 CLI 复现时，也可以在独立状态目录里入网，客户端会自动列进 Network 菜单：

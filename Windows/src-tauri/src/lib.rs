@@ -2,6 +2,7 @@ use tauri::{LogicalSize, Manager};
 
 mod attachments;
 mod backend;
+mod codex;
 mod daemon_ipc;
 mod store;
 mod types;

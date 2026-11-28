@@ -766,6 +766,10 @@ button:disabled {
   color: var(--secondary);
 }
 
+.setup-value.setup-missing {
+  color: var(--secondary);
+}
+
 .setup-value {
   min-width: 0;
   color: var(--text);
