@@ -40,7 +40,7 @@
 ### CI / 文档
 
 - `.github/workflows/windows.yml`：后台构建+冒烟、前端 typecheck/build、Tauri `cargo check`。
-- `.github/workflows/windows-release.yml`：手动或 `windows-v*` 标签构建 NSIS，按 Secrets 生成更新签名与 `latest.json`、用 signtool 签名并创建草稿 Release，缺凭据时自动跳过对应步骤。
+- `.github/workflows/windows-release.yml`：手动或 `windows-v*` 标签构建 NSIS，按 Secrets 生成更新签名与 `latest.json`、用 signtool 签名并创建 Release（prerelease），缺凭据时自动跳过对应步骤。
 - `WINDOWS.md`、`Windows/README.md`、`README.md`、`CHANGELOG.md`。
 
 ## 验证

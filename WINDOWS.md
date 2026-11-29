@@ -1,13 +1,12 @@
 # Reason Network Windows 开发与联调
 
-Windows 工作在本仓库的 `windows` 分支进行。基线为已发布的 [macOS v1.2.4](https://github.com/Kwkh/Reason_Network_UI/releases/tag/v1.2.4)，源码提交 `f7d1baab926ded5006ae2f471077243e841014e1`。Mac 端使用这份公证发行包和配套后台参与验收。Windows 分支自行维护客户端、后台适配、测试与安装包，PR 的目标分支选 `windows`。
+Windows 客户端已合并到 `main`，并与 `windows`、`windows-first-milestone` 保持同一提交。macOS 部分采用 `main` 的 1.3.9（Ken 的 `7a82124`），Windows 客户端、后台适配、测试和安装包独立维护。预览安装包见 [Windows 0.1.0](https://github.com/Kwkh/Reason_Network_UI/releases/tag/windows-v0.1.0)（未签名）。
 
 ## 在 Windows 上开始
 
 ```powershell
-git clone --branch windows https://github.com/Kwkh/Reason_Network_UI.git
+git clone https://github.com/Kwkh/Reason_Network_UI.git
 Set-Location Reason_Network_UI
-git switch -c windows-first-milestone
 ```
 
 首轮以 Windows 11 x64 为验证环境。准备 Git、Visual Studio 的 C++ MSVC 构建工具、Windows SDK 和 Rust MSVC 工具链（Tauri 另需 WebView2，Windows 11 自带）。仓库目前提供 macOS 源码和后台补丁；第一个 Windows PR 应带上可重复执行的构建命令与 Windows CI。界面采用 **Tauri v2 + React + TypeScript**，按现有侧栏、工作区切换、聊天和输入行为实现。
@@ -15,9 +14,9 @@ git switch -c windows-first-milestone
 | 路径 | 用途 |
 | --- | --- |
 | [Engine/build.sh](Engine/build.sh) | 后台基于上游 `v0.12.17`（`5872711927788b0d43a8a940ea45f993bc2926bc`）。沿用脚本里的补丁顺序，为 Windows 编写独立构建入口。该脚本及 `Engine/Bin/reason-network-backend` 对应 macOS。 |
-| [Sources/ReasonService.swift](Sources/ReasonService.swift)、[Sources/NetworkWorkspaces.swift](Sources/NetworkWorkspaces.swift) | 参考消息历史、会话身份、Network 选择和后台调用。引擎数据库由后台管理，客户端读取历史时使用只读连接。 |
+| [Sources/ReasonService.swift](Sources/ReasonService.swift) | 参考消息历史、会话身份、Network 选择和后台调用。引擎数据库由后台管理，客户端读取历史时使用只读连接。工作区协议以 `Engine/network-workspaces.patch` 和 `Engine/windows-workspaces.patch` 为准。 |
 | [Sources/ContentView.swift](Sources/ContentView.swift)、[Sources/NetworkModel.swift](Sources/NetworkModel.swift) | 参考侧栏、会话状态、输入法、滚动、草稿和消息回执。 |
-| [Tests/workspace-checks.py](Tests/workspace-checks.py)、[Tests/receive-mode-checks.py](Tests/receive-mode-checks.py)、[Tests/native-wake-checks.py](Tests/native-wake-checks.py) | 参考多工作区、Push/Pull 和唤醒用例。Windows 用例需适配命名管道和平台进程管理。 |
+| [Tests/windows-smoke.ps1](Tests/windows-smoke.ps1)、[Tests/codex-e2e.ps1](Tests/codex-e2e.ps1) | Windows 后台冒烟、双实例入网，以及真实 Codex 联调准备（隔离 CODEX_HOME）。 |
 
 ## 第一阶段实现（2026-11）
 
@@ -132,7 +131,7 @@ Remove-Item Env:\REASON_NETWORK_HOME, Env:\REASON_NETWORK_LOCAL_PARTICIPATION
 资源 `backend\`，运行时优先使用；NSIS 安装/升级/卸载前会结束本机 daemon。CI 的
 `windows-release.yml` 在手动触发或 `windows-v*` 标签时构建 NSIS，按 Secrets 是否
 配置生成更新签名（`.exe.sig` + `latest.json`）、用 signtool 做 Authenticode 签名，
-并在标签触发时创建草稿 Release。
+并在标签触发时创建正式 Release（标记为 prerelease，避免抢占 `releases/latest`）。
 
 自动更新：客户端内置 `tauri-plugin-updater`，端点指向仓库 Releases 的
 `latest.json`；概览里「检查更新」会显示新版本和说明，二次确认后下载、安装并重启。

@@ -174,7 +174,7 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
   （`*-setup.exe` + `.exe.sig`），不是 `.nsis.zip`。
 - `windows-release.yml`：`contents: write`；有更新私钥时生成 `.sig`/`latest.json`；
   配 `WINDOWS_CERTIFICATE_BASE64`/`WINDOWS_CERTIFICATE_PASSWORD` 时用 signtool 签名；
-  标签触发时创建草稿 Release。
+  标签触发时创建 Release（2026-11-29 起为 prerelease，不再草稿）。
 - 本机验证：开发密钥构建出 `.exe.sig`，`latest.json` 内容正确；本地更新端点实测
   “有新版本→对话框”“同版本→已是最新”“服务器不可达→中文错误”；无密钥构建降级成功。
   真实下载安装/覆盖升级未在本机执行。

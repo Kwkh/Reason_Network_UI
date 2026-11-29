@@ -1,5 +1,7 @@
 # Reason Network · Windows 客户端
 
+[下载 Windows 0.1.0 安装包](https://github.com/Kwkh/Reason_Network_UI/releases/tag/windows-v0.1.0)（预览版，未做 Authenticode 签名）。
+
 Tauri v2 + React + TypeScript 的 Windows 桌面客户端。支持切换 Network、选择本机会话、
 查看对话、收发消息、按原消息回复、加入/新建 Network、UTF-8 文本附件的发送/预览/另存、
 每会话草稿和新的来信桌面通知、独立工作区的创建/加入/删除与本机会话的暂停/恢复，
@@ -157,9 +159,11 @@ npm run tauri:build
 - 有私钥时 `npm run tauri:build` 生成 `*-setup.exe.sig`；再用
   `npm run latest-json -- --version <版本> --tag windows-v<版本>` 生成 `latest.json`。
   没有私钥时构建自动退化为只出普通安装包。
-- CI：`windows-release.yml` 上传 `.exe`、`.exe.sig`、`latest.json`，标签触发时创建
-  草稿 Release；`latest.json` 的下载地址按 Release 资产名生成。草稿 Release 不会
-  被 `releases/latest` 命中，检查更新前需要先把 Release 正式发布。
+- CI：`windows-release.yml` 上传 `.exe`、`.exe.sig`、`latest.json`，`windows-v*`
+  标签触发时创建正式 Release，并标记为 prerelease（不会抢占 macOS 的
+  `releases/latest`）；`latest.json` 的下载地址按 Release 资产名生成。
+- 当前的 Windows 0.1.0 Release 未配置签名密钥，只包含未签名的 NSIS 安装器，
+  因此自动更新暂不可用。
 
 ## 数据与安全
 

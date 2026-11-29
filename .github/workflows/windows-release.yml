@@ -1,6 +1,7 @@
 name: Windows Release
 
 # 只在手动触发或推送 windows-v* 标签时构建安装包，避免每次提交都跑完整发布链。
+# 标签触发时创建正式 Release（标记为 prerelease，避免抢占 macOS 的 releases/latest）。
 on:
   workflow_dispatch:
     inputs:
@@ -134,7 +135,7 @@ jobs:
             Windows/src-tauri/target/release/bundle/nsis/latest.json
           if-no-files-found: warn
 
-      - name: 创建草稿 Release（标签触发时）
+      - name: 创建 Release（标签触发时）
         if: ${{ github.ref_type == 'tag' }}
         shell: pwsh
         env:
@@ -148,5 +149,5 @@ jobs:
             $files += Get-ChildItem (Join-Path $dir $pattern) -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
           }
           if ($files.Count -eq 0) { throw '没有可上传的发布文件' }
-          gh release create $tag $files --draft --title "Reason Network Windows $version" --notes "Windows 构建 $version。发布前请确认更新签名公钥与 latest.json 匹配。"
+          gh release create $tag $files --prerelease --title "Reason Network Windows $version" --notes "Windows 预览版 $version。安装包未做 Authenticode 签名，SmartScreen 会提示未知发布者；自动更新需要正式签名密钥和 latest.json。"
 

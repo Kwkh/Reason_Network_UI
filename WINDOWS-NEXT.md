@@ -231,7 +231,7 @@ UI Automation 验证了附件显示、预览、另存和文件选择。
 - “新建/加入”固定写主工作区。
 - 暂停只体现在 `read_locals` 过滤 `paused_sessions`，UI 不能操作。
 
-### 工作区协议（来自 `Sources/NetworkWorkspaces.swift`、`Tests/workspace-checks.py`）
+### 工作区协议（来自 `Engine/network-workspaces.patch`；macOS 参考文件已在纯 Ken 收敛中移除）
 
 - 目录：`~/.reason/workspaces/<uuid>`；加入成功后写 `workspace-id`（ULID）。
 - 主 daemon 先执行 `enable_workspaces`，否则工作区注册/分发不完整。
