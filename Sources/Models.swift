@@ -1,13 +1,5 @@
 import Foundation
 
-enum LocalThreadRestriction: String {
-    var title: String { L10n.text(rawValue) }
-
-    case archived = "已归档"
-    case missing = "本机未找到"
-    case unverified = "待核实"
-}
-
 struct NetworkSession: Decodable, Identifiable, Equatable {
     let address: String
     let name: String
@@ -22,35 +14,43 @@ struct NetworkSession: Decodable, Identifiable, Equatable {
     var cwd: String?
     var target: String?
     var clientTitle: String?
-    var restriction: LocalThreadRestriction?
-    var deletableLocalHistory = false
-    var deletedPeerKey: String?
     var overviewID: [String] { [target ?? address, machine ?? ""] }
-    var offline: Bool { restriction != nil || status == "offline" }
+    var offline: Bool { status == "offline" }
     var available: Bool { !offline && tier != "none" }
     var statusText: String {
-        if let restriction { return restriction.title }
-        if offline { return L10n.text("离线") }
-        if tier == "none" { return L10n.text("未接入") }
-        return ["busy": L10n.text("工作中"), "idle": L10n.text("空闲"), "live": L10n.text("在线")][status ?? ""] ?? L10n.text("状态未知")
+        if offline { return "离线" }
+        if tier == "none" { return "未接入" }
+        return ["busy": "工作中", "idle": "空闲", "live": "在线"][status ?? ""] ?? "状态未知"
     }
     var id: String { address }
-    var title: String { clientTitle?.nonEmpty ?? doing?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? name }
+    var usesGeneratedCodexAddress: Bool { agent == "codex" && Self.isGeneratedCodexAddress(name) }
+    var title: String {
+        if let title = clientTitle?.nonEmpty { return title }
+        if let description = doing?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
+           !usesGeneratedCodexAddress || description != name { return description }
+        return usesGeneratedCodexAddress ? Self.codexFallbackTitle(cwd: cwd) : name
+    }
+    static func isGeneratedCodexAddress(_ name: String) -> Bool {
+        name.range(of: #"(?:^|-)codex(?:-\d+)?$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    static func codexFallbackTitle(cwd: String?) -> String {
+        if let cwd, !cwd.isEmpty, let project = URL(fileURLWithPath: cwd).lastPathComponent.nonEmpty {
+            return "Codex · " + project
+        }
+        return "Codex 会话"
+    }
     var titleHelp: String {
         if let clientTitle = clientTitle?.nonEmpty { return clientTitle + "\n" + address }
         if let description = doing?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
-            return L10n.text("Network 会话描述：") + description + "\n" + address
+            return "Network 会话描述：" + description + "\n" + address
         }
-        return L10n.text("Network 会话地址：") + address
+        return "Network 会话地址：" + address
     }
-    static func agentGroupID(_ agent: String?) -> String { agent == "deepseek" ? "dsh" : agent ?? "" }
-
     static func agentDisplayName(_ agent: String?) -> String {
-        if agent == "离线" || agent == "历史记录" { return L10n.text(agent ?? "") }
         let names = ["codex": "Codex", "claude-code": "Claude Code", "cursor": "Cursor",
-                     "gemini": "Gemini CLI", "cli": L10n.text("终端与控制台"), "reason": "Reason",
+                     "gemini": "Gemini CLI", "cli": "终端与控制台", "reason": "Reason",
                      "dsh": "DeepSeek Harness", "deepseek": "DeepSeek Harness", "copilot": "Copilot CLI"]
-        return agent?.nonEmpty.map { names[$0] ?? $0 } ?? L10n.text("其他会话")
+        return agent.map { names[$0] ?? $0 } ?? "其他会话"
     }
     enum CodingKeys: String, CodingKey { case address, name, person, machine, agent, repo, branch, doing, tier, status, cwd, target; case clientTitle = "title" }
 }
@@ -65,18 +65,13 @@ struct Device: Decodable, Identifiable, Equatable {
     let rttMs: Double?
     var id: String { endpoint }
     var state: String {
-        guard online else { return L10n.text("离线") }
-        let route = link == "direct" ? L10n.text("直连") : link == "relay" ? L10n.text("中继") : nil
-        guard let route, !isMe else { return L10n.text("在线") }
-        return L10n.text("在线 · ") + route + (rttMs.map { " \(Int($0)) ms" } ?? "")
+        guard isMe || online else { return "离线" }
+        let route = link == "direct" ? "直连" : link == "relay" ? "中继" : nil
+        guard let route, !isMe else { return "在线" }
+        return "在线 · " + route + (rttMs.map { " \(Int($0)) ms" } ?? "")
     }
 }
 struct Directory: Decodable, Equatable {
-    var managesNetwork: Bool?
-    func removableDevices(for person: String) -> [Device] {
-        guard managesNetwork == true else { return [] }
-        return machines.filter { $0.person == person && !$0.isMe }.sorted { ($0.machine, $0.endpoint) < ($1.machine, $1.endpoint) }
-    }
     var networkID: String?
     let team: String?
     let person: String
@@ -84,62 +79,34 @@ struct Directory: Decodable, Equatable {
     var sessions: [NetworkSession]
     let machines: [Device]
 
-    func isOnlyLocalHistory(_ address: String, origins: [String: Set<String>], registered: Set<String>, listed: Set<String>) -> Bool {
-        let route = address.components(separatedBy: "@")
-        let base = route[0]
-        let parts = base.components(separatedBy: "/")
-        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0 != "*" }), route.count <= 2,
-              !listed.contains(base), machines.contains(where: { $0.isMe }) else { return false }
-        if parts[0] == person && registered.contains(parts[1]) { return false }
-        let members = machines.filter { $0.person == parts[0] && !$0.isMe }
-        if members.isEmpty { return true }
-        if route.count == 2 { return !members.contains { $0.machine == route[1] } }
-        // A live machine may omit a paused chat. Require evidence that its known hosting devices left.
-        guard let hosts = origins[base], !hosts.isEmpty else { return false }
-        return hosts.isDisjoint(with: members.map(\.endpoint))
+    func isLocal(_ session: NetworkSession) -> Bool {
+        session.person == person && session.machine == machine
     }
 
-    func isRecipient(_ session: NetworkSession, sendingAs local: String) -> Bool {
-        session.person != person || (session.machine == machine && LocalSession.supportedAgents.contains(session.agent ?? "") && session.name != local)
-    }
-
-    func liveLocalSession(named name: String, agent: String) -> NetworkSession? {
-        guard !machines.contains(where: { $0.isMe && !$0.online }) else { return nil }
-        return sessions.first {
-            $0.person == person && $0.machine == machine && $0.name == name && $0.agent == agent &&
-                $0.available && $0.tier != nil
+    var chatSessions: [NetworkSession] {
+        var sessions: [NetworkSession] = []
+        var byAddress: [String: Int] = [:]
+        for session in self.sessions where session.tier != "none" {
+            if let index = byAddress[session.address] {
+                if !sessions[index].available && session.available { sessions[index] = session }
+            } else {
+                byAddress[session.address] = sessions.count
+                sessions.append(session)
+            }
         }
+        return sessions
     }
 }
-enum ReceiveMode: String, CaseIterable, Decodable {
-    case push, turn, pull
-
-    var title: String {
-        switch self {
-        case .push: L10n.text("即时推送")
-        case .turn: L10n.text("回合接收")
-        case .pull: L10n.text("手动接收")
-        }
-    }
-}
-
 struct LocalSession: Identifiable, Equatable {
     let name: String
     let key: String
     var doing: String?
     var historyOnly = false
-    static let supportedAgents = ["codex", "claude-code", "gemini", "dsh"]
-    static func agent(for key: String) -> String? {
-        guard let colon = key.firstIndex(of: ":"), key.index(after: colon) != key.endIndex else { return nil }
-        let agent = String(key[..<colon])
-        return supportedAgents.contains(agent) ? agent : nil
-    }
-    var agent: String { Self.agent(for: key) ?? "" }
-    var canDeleteHistory: Bool { historyOnly && (restriction == .missing || (!hasRegistration && restriction == nil)) }
-    var hasRegistration: Bool { !key.hasPrefix("history:") }
-    var restriction: LocalThreadRestriction?
     var id: String { key }
-    var title: String { doing?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? name }
+    var title: String {
+        if let title = doing?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty, title != name { return title }
+        return NetworkSession.isGeneratedCodexAddress(name) ? NetworkSession.codexFallbackTitle(cwd: nil) : name
+    }
 }
 struct MessageAttachment: Equatable, Codable {
     let name: String
@@ -196,36 +163,15 @@ struct Message: Identifiable, Equatable {
     let result: String
     var replyTo: String? = nil
     var attachments: [MessageAttachment] = []
-    var receiptStage: String? = nil
+    var localTitle: String? = nil
+    var localDisplayName: String { localTitle ?? (local.hasPrefix("console:") ? "独立控制台" : local) }
     var outgoing: Bool { direction == "out" }
     var delivery: String {
-        switch receiptStage {
-        case "queued": return L10n.text("已排队")
-        case "accepted": return L10n.text("对方设备已接收")
-        case "handed_to_agent": return L10n.text("已交给对方会话")
-        case "replied": return L10n.text("已回复")
-        case "held": return L10n.text("待批准")
-        case "rejected": return L10n.text("已拒收")
-        case "expired": return L10n.text("已过期")
-        default: break
-        }
-        if result.hasPrefix("refused:") || result.hasPrefix("rejected:") { return L10n.text("已拒收") }
-        if result.hasPrefix("held:") { return L10n.text("待批准") }
-        if result.contains("queued") { return L10n.text("已排队") }
-        if result.contains("delivered") { return L10n.text("已投递") }
-        return result.isEmpty ? "" : L10n.text("已发送")
+        if result.contains("queued") { return "已排队" }
+        if result.contains("delivered") { return "已投递" }
+        return result.isEmpty ? "" : "已发送"
     }
 }
-enum TranscriptBottomProximity {
-    case pinned, nearby, away
-
-    init(distance: CGFloat, viewportHeight: CGFloat) {
-        if distance <= 8 { self = .pinned }
-        else if distance <= min(72, viewportHeight / 5) { self = .nearby }
-        else { self = .away }
-    }
-}
-
 // The service returns the latest 100 messages. While reading, replacing that window
 // can move or evict the visible paragraph. Keep at most one displayed window.
 struct ConversationReadingWindow {
@@ -240,31 +186,22 @@ struct ConversationReadingWindow {
     }
 
     /// Returns true when the view should pin the new layout to its bottom edge.
-    mutating func receive(_ latest: [Message], proximity: TranscriptBottomProximity) -> Bool {
-        // Measure proximity against the old document. Only a new tail message should
-        // pull a nearby reader down; receipt updates and historical inserts can wait in place.
-        let follow: Bool
-        if proximity == .nearby, let previous = messages.last, let next = latest.last {
-            follow = (next.at, next.id, next.direction) > (previous.at, previous.id, previous.direction) &&
-                !messages.contains { $0.rowKey == next.rowKey }
-        } else {
-            follow = proximity == .pinned
-        }
+    mutating func receive(_ latest: [Message], atBottom: Bool) -> Bool {
         if expanded, let first = latest.first, let overlap = messages.firstIndex(where: { $0.rowKey == first.rowKey }) {
             let changed = !messages[overlap...].elementsEqual(latest)
             if changed { messages.replaceSubrange(overlap..., with: latest) }
             hasPendingUpdate = false
-            return changed && follow
+            return changed && atBottom
         }
         if latest == messages {
             hasPendingUpdate = false
             return false
         }
-        if messages.isEmpty || latest.isEmpty || follow {
+        if messages.isEmpty || latest.isEmpty || atBottom {
             show(latest)
             return !latest.isEmpty
         }
-        if latest.starts(with: messages, by: { $0.rowKey == $1.rowKey }) {
+        if latest.starts(with: messages) {
             show(latest)
         } else {
             hasPendingUpdate = true
@@ -282,21 +219,16 @@ struct ConversationReadingWindow {
 struct Snapshot {
     let directory: Directory
     let localSessions: [LocalSession]
-    let conversations: [NetworkSession]
+    let unjoinedCodexSessions: [PersonalSession]
+    let conversations: [String]
     let messages: [Message]
     let hasEarlier: Bool
-    let mirrorWarning: InterfaceMessage?
+    let mirrorWarning: String?
 }
-struct LocalSenderOffline: LocalizedError {
-    var errorDescription: String? { L10n.text("本机会话已离线，消息未发送。") }
-}
-
 struct NetworkError: LocalizedError {
-    private let detail: InterfaceMessage
-    var message: String { detail.chinese }
-    var errorDescription: String? { detail.text }
-    init(_ message: String) { detail = InterfaceMessage { L10n.text(message) } }
-    init(localizing render: () -> String) { detail = InterfaceMessage(render) }
+    let message: String
+    var errorDescription: String? { message }
+    init(_ message: String) { self.message = message }
 }
 extension String {
     var nonEmpty: String? { isEmpty ? nil : self }

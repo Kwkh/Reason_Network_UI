@@ -1,38 +1,27 @@
 import Foundation
 import Darwin
 
-struct PersonalSession: Identifiable {
+struct PersonalSession: Identifiable, Equatable {
     enum Connection: Equatable {
         case notJoined
         case online(String)
         case offline(String)
-        case disconnected(String)
         case paused(String)
 
         var label: String {
             switch self {
-            case .notJoined: L10n.text("未加入")
-            case .online: L10n.text("已加入 · 在线")
-            case .offline: L10n.text("离线 · 保留地址")
-            case .disconnected: L10n.text("已断开")
-            case .paused: L10n.text("已退出")
+            case .notJoined: "未加入"
+            case .online: "已加入 · 在线"
+            case .offline: "离线 · 保留地址"
+            case .paused: "已退出"
             }
         }
     }
 
     var id: String
     let agent: String
-    let nativeTitle: String?
-    var title: String {
-        if let nativeTitle { return nativeTitle }
-        if agent == "codex" { return L10n.text("未命名对话") }
-        let suffix = id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? id
-        if agent == "dsh" { return L10n.text("会话 ") + suffix }
-        let shortID = String(suffix.prefix(8))
-        if let cwd { return URL(fileURLWithPath: cwd).lastPathComponent + " · " + shortID }
-        return L10n.text("会话 ") + shortID
-    }
-    var cwd: String?
+    let title: String
+    let cwd: String?
     let updated: Date
     var project: SessionProject?
     var pinned = false
@@ -43,16 +32,13 @@ struct PersonalSession: Identifiable {
     }
     var transcript: URL?
     var nativeID: String?
-    var restriction: LocalThreadRestriction?
     var canManageParticipation = false
     var connection: Connection = .notJoined
-    var agentGroupID: String { NetworkSession.agentGroupID(agent) }
     var agentName: String { NetworkSession.agentDisplayName(agent) }
     var supportsImmediateJoin: Bool {
         (nativeID != nil && cwd?.hasPrefix("/") == true)
     }
     var canJoin: Bool {
-        guard restriction == nil else { return false }
         if case .online = connection { return false }
         if case .paused = connection { return canManageParticipation }
         return supportsImmediateJoin
@@ -60,12 +46,12 @@ struct PersonalSession: Identifiable {
     var canLeave: Bool {
         guard canManageParticipation else { return false }
         switch connection {
-        case .online, .offline, .disconnected: return true
+        case .online, .offline: return true
         case .notJoined, .paused: return false
         }
     }
     func matches(_ query: String) -> Bool {
-        let metadata = [title, id, agentName, displayProject.displayName, cwd ?? ""].joined(separator: " ")
+        let metadata = [title, id, agentName, displayProject.name, cwd ?? ""].joined(separator: " ")
         return query.split(whereSeparator: \.isWhitespace).allSatisfy {
             metadata.localizedCaseInsensitiveContains(String($0))
         }
@@ -77,7 +63,6 @@ struct SessionProject: Hashable {
     let id: String
     let name: String
     var position: Int = .max
-    var displayName: String { id.isEmpty ? L10n.text(name) : name }
     static let unassigned = Self(id: "", name: "未指定项目")
 }
 
@@ -138,12 +123,6 @@ struct PersonalSessionCatalog {
     private var fm: FileManager { .default }
 
     func discover() throws -> (sessions: [PersonalSession], hidden: Set<String>) {
-        var hidden = archivedFileKeys()
-        let sessions = try codex(excluding: &hidden) + nativeSessions() + cursorSessions()
-        return (sessions, hidden)
-    }
-
-    private func archivedFileKeys() -> Set<String> {
         // An archived rollout can outlive its index row and Network registration.
         let archive = home.appendingPathComponent(".codex/archived_sessions")
         let archivedKeys = contents(archive).compactMap { url -> String? in
@@ -152,7 +131,9 @@ struct PersonalSessionCatalog {
             guard UUID(uuidString: suffix) != nil else { return nil }
             return "codex:" + suffix.lowercased()
         }
-        return Set(archivedKeys)
+        var hidden = Set(archivedKeys)
+        let sessions = try codex(excluding: &hidden) + claude() + otherLocalSessions()
+        return (sessions, hidden)
     }
 
     private func codexDatabase() throws -> SQLiteStore? {
@@ -170,57 +151,34 @@ struct PersonalSessionCatalog {
         fields.contains("name") ? "COALESCE(NULLIF(name,''),title) AS title" : "title"
     }
 
-    struct ThreadInfo {
-        var title: String?
-        var restriction: LocalThreadRestriction?
-    }
-
-    // Missing registration metadata alone does not prove deletion. A healthy index can
-    // confirm a missing UUID; a temporarily unreadable index only makes it unverified.
-    func registeredThreads(_ keys: [String]) -> [String: ThreadInfo] {
-        let ids = Set(keys.filter { $0.hasPrefix("codex:") }.map { String($0.dropFirst(6)).lowercased() })
-        guard !ids.isEmpty else { return [:] }
-        var result: [String: ThreadInfo] = [:]
-        var readable = false
-        do {
-            if let db = try codexDatabase() {
-                let fields = Set(try db.rows("PRAGMA table_info(threads)").compactMap { $0["name"] })
-                if fields.contains("id") && fields.contains("title") {
-                    let optional = ["archived", "archived_at", "rollout_path"].map {
-                        fields.contains($0) ? $0 : "NULL AS " + $0
-                    }.joined(separator: ",")
-                    let ordered = Array(ids)
-                    _ = try db.rows("BEGIN")
-                    for offset in stride(from: 0, to: ordered.count, by: 500) {
-                        let batch = Array(ordered[offset..<min(offset + 500, ordered.count)])
-                        let args = Array(repeating: "?", count: batch.count).joined(separator: ",")
-                        for row in try db.rows("SELECT id, \(titleColumn(fields)), \(optional) FROM threads WHERE id COLLATE NOCASE IN (\(args))", batch) {
-                            guard let id = row["id"] else { continue }
-                            result["codex:" + id.lowercased()] = ThreadInfo(title: row["title"]?.nonEmpty,
-                                restriction: isArchived(row) ? .archived : nil)
-                        }
-                    }
-                    readable = true
-                }
-            }
-        } catch { result.removeAll() }
-        let missing = ids.filter { UUID(uuidString: $0) != nil && result["codex:" + $0] == nil }
-        if !missing.isEmpty {
-            let archived = archivedFileKeys()
-            for id in missing {
-                let key = "codex:" + id
-                result[key] = ThreadInfo(restriction: archived.contains(key) ? .archived : readable ? .missing : .unverified)
+    /// Read only the registered Codex threads during the periodic network refresh.
+    func codexTitles(for keys: [String]) throws -> [String: String] {
+        let ids = keys.compactMap { key -> String? in
+            guard key.hasPrefix("codex:") else { return nil }
+            return String(key.dropFirst(6))
+        }
+        guard !ids.isEmpty, let db = try codexDatabase() else { return [:] }
+        let fields = Set(try db.rows("PRAGMA table_info(threads)").compactMap { $0["name"] })
+        guard fields.contains("title") else { return [:] }
+        var titles = [String: String]()
+        for offset in stride(from: 0, to: ids.count, by: 500) {
+            let batch = Array(ids[offset..<min(offset + 500, ids.count)])
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            for row in try db.rows("SELECT id, \(titleColumn(fields)) FROM threads WHERE id COLLATE NOCASE IN (\(placeholders))", batch) {
+                if let id = row["id"], let title = row["title"]?.nonEmpty { titles["codex:" + id.lowercased()] = title }
             }
         }
-        return result
+        return titles
     }
 
-    private func isArchived(_ row: [String: String]) -> Bool {
-        let prefix = home.appendingPathComponent(".codex/archived_sessions").path + "/"
-        return row["archived"] == "1" || row["archived_at"] != nil || row["rollout_path"]?.hasPrefix(prefix) == true
+    func unjoinedCodex(excluding registered: Set<String>) throws -> [PersonalSession] {
+        var hidden: Set<String> = []
+        return try codex(excluding: &hidden, previewOnly: true)
+            .filter { !registered.contains($0.id.lowercased()) }
+            .sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
     }
 
-    private func codex(excluding hidden: inout Set<String>) throws -> [PersonalSession] {
+    private func codex(excluding hidden: inout Set<String>, previewOnly: Bool = false) throws -> [PersonalSession] {
         let root = home.appendingPathComponent(".codex", isDirectory: true)
         guard let db = try codexDatabase() else { return [] }
         let fields = Set(try db.rows("PRAGMA table_info(threads)").compactMap { $0["name"] })
@@ -231,23 +189,25 @@ struct PersonalSessionCatalog {
         let title = titleColumn(fields)
         let source = fields.contains("source") ? "source" : "NULL AS source"
         let kind = fields.contains("thread_source") ? "thread_source" : "NULL AS thread_source"
-        let projects = try CodexProjects(root: root, db: db)
+        let projects = previewOnly ? nil : try CodexProjects(root: root, db: db)
         let optional = ["project_id", "is_pinned", "attached_thread_parent_id", "archived_at", "updated_at_ms"].map {
             fields.contains($0) ? $0 : "NULL AS " + $0
         }.joined(separator: ",")
+        let archivePrefix = root.appendingPathComponent("archived_sessions").path + "/"
         return try db.rows("SELECT \(optional), id, \(kind), \(source), \(title), cwd, rollout_path, updated_at, \(archived) FROM threads").compactMap { row in
             guard let id = row["id"], UUID(uuidString: id) != nil else { return nil }
-            if isArchived(row) ||
+            if row["archived"] == "1" || row["archived_at"] != nil || row["rollout_path"]?.hasPrefix(archivePrefix) == true ||
                 row["attached_thread_parent_id"]?.nonEmpty != nil || isInternalThread(row) {
-                hidden.insert("codex:" + id.lowercased())
+                hidden.insert("codex:" + id)
                 return nil
             }
             hidden.remove("codex:" + id.lowercased())
-            let group = projects.group(thread: id, projectID: row["project_id"], cwd: row["cwd"])
+            let group = projects?.group(thread: id, projectID: row["project_id"], cwd: row["cwd"])
             let timestamp = row["updated_at_ms"].flatMap(Double.init).map { $0 / 1000 } ?? Double(row["updated_at"] ?? "") ?? 0
-            return PersonalSession(id: "codex:" + id, agent: "codex", nativeTitle: row["title"]?.nonEmpty,
+            return PersonalSession(id: "codex:" + id, agent: "codex", title: row["title"]?.nonEmpty ?? "未命名对话",
                                    cwd: row["cwd"], updated: Date(timeIntervalSince1970: timestamp),
-                                   project: group, pinned: row["is_pinned"] == "1", transcript: codexTranscript(row["rollout_path"], under: root),
+                                   project: group, pinned: row["is_pinned"] == "1",
+                                   transcript: previewOnly ? nil : codexTranscript(row["rollout_path"], under: root),
                                    nativeID: id)
         }
     }
@@ -274,59 +234,76 @@ struct PersonalSessionCatalog {
         return transcript
     }
 
-    private struct NativeEntry: Decodable {
-        let agent: String
-        let id: String
-        let cwd: String?
-        let project: String?
-        let title: String?
-        let updated: Double
-    }
-
-    private func nativeEntries() throws -> [NativeEntry] {
-        let socket = SessionSocket(socketURL: NetworkPaths.socket(in: home.appendingPathComponent(".reason/network")))
-        if let rows = try? socket.decode(["op": "native_session_catalog"], as: [NativeEntry].self) { return rows }
-        // Onboarding can open the catalog before the daemon exists or while an older one is running.
-        let process = Process(), pipe = Pipe()
-        process.executableURL = ParticipationInstaller(home: home).binary
-        process.arguments = ["native-session-catalog"]
-        process.environment = ProcessInfo.processInfo.environment.merging(["HOME": home.path]) { _, value in value }
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw NetworkError("无法读取本机会话目录。") }
-        return try JSONDecoder().decode([NativeEntry].self, from: data)
-    }
-
-    func nativeSessions() throws -> [PersonalSession] {
-        let projectFile = home.appendingPathComponent(".gemini/projects.json")
-        let projects = (try? JSONDecoder().decode(GeminiProjects.self, from: Data(contentsOf: projectFile)))?.projects ?? [:]
-        let pathsBySlug = Dictionary(grouping: projects.keys.filter { $0.hasPrefix("/") }) { projects[$0] ?? "" }
-        return try nativeEntries().compactMap { entry in
-            let uuid = UUID(uuidString: entry.id)
-            if entry.agent == "claude-code" && uuid == nil { return nil }
-            let paths = entry.project.flatMap { pathsBySlug[$0] } ?? []
-            return PersonalSession(id: entry.agent + ":" + entry.id, agent: entry.agent, nativeTitle: entry.title,
-                                   cwd: entry.cwd ?? (paths.count == 1 ? paths[0] : nil),
-                                   updated: Date(timeIntervalSince1970: entry.updated),
-                                   nativeID: entry.agent == "gemini" && uuid == nil ? nil : entry.id)
-        }
-    }
-
-    private func cursorSessions() -> [PersonalSession] {
-        let cursor = home.appendingPathComponent(".cursor/projects", isDirectory: true)
-        return contents(cursor).flatMap { project in
-            contents(project.appendingPathComponent("agent-transcripts", isDirectory: true)).compactMap { url -> PersonalSession? in
+    private func claude() -> [PersonalSession] {
+        let root = home.appendingPathComponent(".claude/projects", isDirectory: true)
+        return contents(root).flatMap { project in
+            contents(project).compactMap { url in
                 let id = url.deletingPathExtension().lastPathComponent
-                guard UUID(uuidString: id) != nil else { return nil }
-                return PersonalSession(id: "cursor:" + id, agent: "cursor", nativeTitle: nil, cwd: nil, updated: modified(url))
+                guard url.pathExtension == "jsonl", UUID(uuidString: id) != nil else { return nil }
+                let records = metadataRecords(in: url)
+                let cwd = records.compactMap { $0["cwd"] as? String }.first
+                // A later message can repeat the generated slug after the user has renamed the chat.
+                func latest(_ field: String) -> String? {
+                    records.reversed().lazy.compactMap { ($0[field] as? String)?.nonEmpty }.first
+                }
+                let title = latest("customTitle") ?? latest("aiTitle") ?? latest("summary") ?? latest("slug")
+                return PersonalSession(id: "claude-code:" + id, agent: "claude-code", title: title?.nonEmpty ?? fallbackTitle(cwd, id),
+                                       cwd: cwd, updated: modified(url), nativeID: id)
             }
         }
     }
 
+    private func otherLocalSessions() -> [PersonalSession] {
+        let dsh = home.appendingPathComponent(".dsh/sessions", isDirectory: true)
+        let gemini = home.appendingPathComponent(".gemini/tmp", isDirectory: true)
+        let cursor = home.appendingPathComponent(".cursor/projects", isDirectory: true)
+        let projectFile = home.appendingPathComponent(".gemini/projects.json")
+        let projects = (try? JSONDecoder().decode(GeminiProjects.self, from: Data(contentsOf: projectFile)))?.projects ?? [:]
+        let pathsBySlug = Dictionary(grouping: projects.keys.filter { $0.hasPrefix("/") }) { projects[$0] ?? "" }
+
+        let deepseek = contents(dsh).compactMap { url -> PersonalSession? in
+            let id = url.lastPathComponent
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+            return PersonalSession(id: "dsh:" + id, agent: "dsh", title: "会话 " + id, cwd: nil, updated: modified(url))
+        }
+        let geminiChats = contents(gemini).flatMap { project in
+            contents(project.appendingPathComponent("chats", isDirectory: true)).compactMap { url -> PersonalSession? in
+                guard url.pathExtension == "jsonl", let metadata = metadataRecords(in: url, includeTail: false).first,
+                      let id = metadata["sessionId"] as? String, !id.isEmpty else { return nil }
+                let paths = pathsBySlug[project.lastPathComponent] ?? []
+                let cwd = paths.count == 1 ? paths.first : nil
+                return PersonalSession(id: "gemini:" + id, agent: "gemini",
+                                       title: (metadata["title"] as? String)?.nonEmpty ?? fallbackTitle(cwd, id),
+                                       cwd: cwd, updated: modified(url), nativeID: UUID(uuidString: id) == nil ? nil : id)
+            }
+        }
+        let cursorChats = contents(cursor).flatMap { project in
+            contents(project.appendingPathComponent("agent-transcripts", isDirectory: true)).compactMap { url -> PersonalSession? in
+                let id = url.deletingPathExtension().lastPathComponent
+                guard UUID(uuidString: id) != nil else { return nil }
+                return PersonalSession(id: "cursor:" + id, agent: "cursor", title: fallbackTitle(nil, id), cwd: nil, updated: modified(url))
+            }
+        }
+        return deepseek + geminiChats + cursorChats
+    }
+
     private struct GeminiProjects: Decodable { let projects: [String: String] }
+
+    private func metadataRecords(in url: URL, includeTail: Bool = true) -> [[String: Any]] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        let limit = 64 * 1024
+        func records() -> [[String: Any]] {
+            guard let data = try? handle.read(upToCount: limit) else { return [] }
+            return data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: Data($0))) as? [String: Any] }
+        }
+        let first = records()
+        if includeTail, let size = try? handle.seekToEnd(), size > UInt64(limit) {
+            try? handle.seek(toOffset: size - UInt64(limit))
+            return first + records()
+        }
+        return first
+    }
 
     private func contents(_ url: URL) -> [URL] {
         (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
@@ -337,11 +314,15 @@ struct PersonalSessionCatalog {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
+    private func fallbackTitle(_ cwd: String?, _ id: String) -> String {
+        let project = cwd.map { URL(fileURLWithPath: $0).lastPathComponent }.flatMap(\.nonEmpty)
+        return (project.map { $0 + " · " } ?? "会话 ") + String(id.prefix(8))
+    }
 }
 
 struct SessionSocket {
     let socketURL: URL
-    func request(_ payload: [String: Any], timeout: Int = 5, onlyFrom executable: URL? = nil) throws -> Data {
+    func request(_ payload: [String: Any], timeout: Int = 5) throws -> Data {
         let path = socketURL.path
         guard path.utf8.count < 104 else { throw NetworkError("数据目录路径过长，无法连接本机服务。") }
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -365,17 +346,6 @@ struct SessionSocket {
             }
         }
         guard connected == 0 else { throw NetworkError("本机网络服务尚未就绪，请检查本机服务。") }
-        if let executable {
-            // Verify the server on this very socket before asking a fallback CLI daemon to exit.
-            var pid: pid_t = 0
-            var length = socklen_t(MemoryLayout<pid_t>.size)
-            var bytes = [CChar](repeating: 0, count: 4096)
-            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0,
-                  proc_pidpath(pid, &bytes, UInt32(bytes.count)) > 0,
-                  URL(fileURLWithPath: String(cString: bytes)).resolvingSymlinksInPath().path == executable.resolvingSymlinksInPath().path else {
-                throw NetworkError("本机连接由其他后台处理。")
-            }
-        }
         var body = payload
         body["id"] = 1
         var encoded = try JSONSerialization.data(withJSONObject: body)
@@ -402,13 +372,7 @@ struct SessionSocket {
                 guard let reply = try JSONSerialization.jsonObject(with: line) as? [String: Any],
                       reply["id"] as? Int == 1 else { continue }
                 guard reply["ok"] as? Bool == true else {
-                    let message = reply["error"] as? String ?? "操作失败"
-                    let prefix = "无法启动 Codex 检查推送通道："
-                    if message.hasPrefix(prefix) {
-                        let detail = String(message.dropFirst(prefix.count))
-                        throw NetworkError(localizing: { L10n.format("无法启动 Codex 检查推送通道：%@", detail) })
-                    }
-                    throw NetworkError(message)
+                    throw NetworkError(reply["error"] as? String ?? "操作失败")
                 }
                 return try JSONSerialization.data(withJSONObject: reply["result"] ?? NSNull(), options: .fragmentsAllowed)
             }
@@ -416,8 +380,8 @@ struct SessionSocket {
         throw NetworkError("服务返回的数据过大，已停止读取。")
     }
 
-    func decode<T: Decodable>(_ payload: [String: Any], as type: T.Type, timeout: Int = 5) throws -> T {
-        try JSONDecoder().decode(type, from: request(payload, timeout: timeout))
+    func decode<T: Decodable>(_ payload: [String: Any], as type: T.Type) throws -> T {
+        try JSONDecoder().decode(type, from: request(payload))
     }
 
 }

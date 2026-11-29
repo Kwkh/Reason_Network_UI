@@ -1,27 +1,23 @@
 import SwiftUI
 
-enum SenderPresence: String {
-    case archived = "已归档", missing = "本机未找到", unverified = "待核实"
-    case online = "在线", offline = "离线", reconnecting = "正在重新接入", history = "仅历史记录", unknown = "状态未知"
-}
-
 @MainActor
 final class NetworkModel: ObservableObject {
     @Published var directory: Directory?
+    @Published private(set) var directoryError: String?
     @Published var locals: [LocalSession] = []
+    @Published private(set) var unjoinedCodexSessions: [PersonalSession] = []
     @Published var messages: [Message] = []
     @Published private(set) var waitingForHistory = true
-    @Published var conversations: [NetworkSession] = []
+    @Published var conversations: [String] = []
     @Published var selectedLocal: String {
         didSet {
             guard oldValue != selectedLocal else { return }
-            UserDefaults.standard.set(selectedLocal, forKey: "selectedLocal" + preferenceScope)
-            UserDefaults.standard.set(own?.key, forKey: "selectedLocalKey" + preferenceScope)
-            conversations = []
-            changedConversation()
+            UserDefaults.standard.set(selectedLocal, forKey: "selectedLocal")
+            notice = ""
+            Task { await refresh() }
         }
     }
-    @Published var selectedPeer: String { didSet { guard oldValue != selectedPeer else { return }; UserDefaults.standard.set(selectedPeer, forKey: "selectedPeer" + preferenceScope); changedConversation() } }
+    @Published var selectedPeer: String { didSet { guard oldValue != selectedPeer else { return }; UserDefaults.standard.set(selectedPeer, forKey: "selectedPeer"); changedConversation() } }
     struct Draft: Equatable {
         var text = ""
         var files: [URL] = []
@@ -39,17 +35,11 @@ final class NetworkModel: ObservableObject {
         guard item.files.count <= 10 else { notice = "每条消息最多添加 10 个附件。"; return }
         drafts[key] = item
     }
-    private var readingFrom: Message.RowKey?
-    private var selectionGeneration = 0
-
     func loadEarlier(before message: Message) async throws -> MessagePage {
         guard let network = directory?.networkID else { throw NetworkError("本机尚未加入 Network。") }
-        guard message.local == selectedLocal, message.peer == selectedPeer else { throw CancellationError() }
-        let generation = selectionGeneration
-        let page = try await service.history(network: network, local: message.local, peer: message.peer, before: message.rowKey)
-        guard generation == selectionGeneration, directory?.networkID == network, !leavingNetwork else { throw CancellationError() }
-        if let first = page.messages.first { readingFrom = first.rowKey }
-        return page
+        let page = try await service.history(network: network, local: message.local, peer: message.peer,
+                                             before: message.rowKey, acrossLocalIdentities: true)
+        return MessagePage(messages: displayTitles(in: page.messages), hasEarlier: page.hasEarlier)
     }
     func readAttachment(_ attachment: MessageAttachment) async throws -> String {
         try await service.attachmentText(attachment)
@@ -60,35 +50,30 @@ final class NetworkModel: ObservableObject {
     @Published private(set) var sentCount = 0
     private var refreshing = false
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
-    private var noticeExpiry: Task<Void, Never>?
-    @Published var notice: InterfaceMessage = "" {
-        didSet {
-            noticeExpiry?.cancel()
-            noticeExpiry = nil
-        }
-    }
-    @Published var error: InterfaceMessage?
-    @Published var mirrorWarning: InterfaceMessage?
-    @Published var doctor: InterfaceMessage = ""
+    @Published var notice = ""
+    @Published var error: String?
+    @Published var mirrorWarning: String?
+    @Published var doctor = ""
     @Published var diagnosing = false
     private let service: ReasonService
+    private let presenceService: ReasonService
+    private var directoryRevision = 0
     @Published private(set) var mySessions: [PersonalSession] = []
     @Published private(set) var loadingMySessions = false
     @Published private(set) var changingSession: String?
-    @Published private(set) var mySessionsNotice: InterfaceMessage?
-    @Published private(set) var mySessionsError: InterfaceMessage?
-    @Published private(set) var changingAllConnections = false
-    @Published var connectionReport: InterfaceMessage?
+    @Published private(set) var mySessionsNotice: String?
+    @Published private(set) var mySessionsError: String?
+    private var running = false
     private var requestAgain = false
     private var messageCache: [String: [Message]] = [:]
-    private let preferenceScope: String
-    init(service: ReasonService = ReasonService(), preferenceScope: String = "") {
-        self.preferenceScope = preferenceScope
+    init(service: ReasonService = ReasonService(), presenceService: ReasonService = ReasonService()) {
         self.service = service
-        selectedLocal = UserDefaults.standard.string(forKey: "selectedLocal" + preferenceScope) ?? ""
-        selectedPeer = UserDefaults.standard.string(forKey: "selectedPeer" + preferenceScope) ?? ""
+        self.presenceService = presenceService
+        selectedLocal = UserDefaults.standard.string(forKey: "selectedLocal") ?? ""
+        selectedPeer = UserDefaults.standard.string(forKey: "selectedPeer") ?? ""
     }
     var conversationKey: String { (directory?.networkID ?? "") + "/" + selectedLocal + "/" + selectedPeer }
+    var historyKey: String { (directory?.networkID ?? "") + "/" + selectedPeer }
     var draft: String {
         get { options.text }
         set {
@@ -97,119 +82,95 @@ final class NetworkModel: ObservableObject {
         }
     }
     var peers: [NetworkSession] {
-        guard let directory else { return [] }
-        var result = directory.sessions.filter { directory.isRecipient($0, sendingAs: selectedLocal) }
-        let ownAddress = directory.person + "/" + selectedLocal
-        for session in locals where (!session.historyOnly || session.restriction != nil) && session.name != selectedLocal {
-            let address = directory.person + "/" + session.name
-            if !result.contains(where: { $0.address == address }) {
-                result.append(NetworkSession(address: address, name: session.name, person: directory.person,
-                                             machine: directory.machine, agent: session.agent, status: "offline", clientTitle: session.title, restriction: session.restriction))
-            }
+        let knownChats = Set(conversations)
+        var result = directory?.chatSessions.filter {
+            !$0.offline || $0.clientTitle?.nonEmpty != nil || knownChats.contains($0.address)
+        } ?? []
+        for address in conversations where !result.contains(where: { $0.address == address }) {
+            let parts = address.split(separator: "/", maxSplits: 1).map(String.init)
+            let name = parts.last ?? address
+            let agent = NetworkSession.isGeneratedCodexAddress(name) ? "codex" : "离线"
+            result.append(NetworkSession(address: address, name: name, person: parts.first ?? "", agent: agent, status: "offline"))
         }
-        for previous in conversations where previous.address != ownAddress && !result.contains(where: { $0.address == previous.address }) {
-            result.append(previous)
-        }
-        // A confirmed missing local thread may still have a stale directory row.
-        // Show the selected sender's actual remaining history in its place.
-        let histories = Dictionary(conversations.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
-        return result.compactMap { session in
-            guard session.restriction == .missing, session.person == directory.person else { return session }
-            return histories[session.address]
-        }
+        return result
     }
     var peer: NetworkSession? { peers.first { $0.address == selectedPeer } }
     var own: LocalSession? { locals.first { $0.name == selectedLocal } }
-    var senderPresence: SenderPresence {
-        own.map(presence(for:)) ?? .unknown
-    }
-    func presence(for session: LocalSession) -> SenderPresence {
-        switch session.restriction {
-        case .archived: return .archived
-        case .missing: return .missing
-        case .unverified: return .unverified
-        case nil: break
-        }
-        if session.historyOnly { return .history }
-        if reconnectingKey == session.key { return .reconnecting }
-        guard error == nil, let directory else { return .unknown }
-        return directory.liveLocalSession(named: session.name, agent: session.agent) == nil ? .offline : .online
-    }
-    var senderOffline: Bool {
-        online && own?.historyOnly == false && directory?.liveLocalSession(named: selectedLocal, agent: own?.agent ?? "") == nil
-    }
-    var reconnectingSender: Bool { own != nil && reconnectingKey == own?.key }
-    @Published private(set) var reconnectingKey: String?
-    @Published private var disconnectingKey: String?
-    var disconnectingSender: Bool { own != nil && disconnectingKey == own?.key }
     var canSend: Bool {
-        !leavingNetwork && !sending && !changingAllConnections && online && !senderOffline && !reconnectingSender && !disconnectingSender && own?.historyOnly == false && peer?.available == true && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !options.files.isEmpty)
+        !leavingNetwork && !sending && error == nil && own?.historyOnly == false && peer?.available == true && !isSelectedSender && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !options.files.isEmpty)
     }
-    var online: Bool { directory != nil && error == nil }
-    var tier: String? { guard online else { return nil }; return directory?.liveLocalSession(named: selectedLocal, agent: own?.agent ?? "")?.tier }
-    @Published var receiveModeError: InterfaceMessage?
-
-    func changeReceiveMode(_ mode: ReceiveMode, local: LocalSession, network: String) async {
-        guard own?.key == local.key, presence(for: local) == .online else { return }
-        await setReceiveMode(mode, for: [local], network: network, batch: false)
+    private var isSelectedSender: Bool {
+        guard let directory, let peer else { return false }
+        return directory.isLocal(peer) && peer.name == selectedLocal
     }
-
-    var onlineReceiveTargets: [LocalSession] {
-        eligibleLocalSessions(with: .online)
+    var localServiceConnected: Bool { directory != nil && directoryError == nil }
+    var localServiceStatus: String {
+        if directoryError != nil { return "本机连接异常" }
+        return localServiceConnected ? "本机已连接" : "本机连接中"
     }
-
-    func changeAllReceiveModes(_ mode: ReceiveMode, network: String) async {
-        guard mode == .pull || mode == .push else { return }
-        await setReceiveMode(mode, for: onlineReceiveTargets, network: network, batch: true)
-    }
-
-    private func setReceiveMode(_ mode: ReceiveMode, for targets: [LocalSession], network: String, batch: Bool) async {
-        guard !targets.isEmpty, directory?.networkID == network, changingSession == nil, !leavingNetwork else { return }
-        defer { changingSession = nil }
-        var effective: [String: ReceiveMode] = [:]
-        var errors: [String: InterfaceMessage] = [:]
-        for local in targets {
-            guard directory?.networkID == network else { return }
-            changingSession = local.key
-            do {
-                effective[local.key] = try await service.setReceiveMode(mode, local: local, network: network)
-            } catch {
-                errors[local.key] = InterfaceMessage { error.localizedDescription }
-            }
-        }
-        await refresh()
-        guard directory?.networkID == network else { return }
-        let failures = targets.compactMap { local -> InterfaceMessage? in
-            let current = directory?.liveLocalSession(named: local.name, agent: local.agent)?.tier.flatMap(ReceiveMode.init(rawValue:))
-            let reason: InterfaceMessage
-            if let error = errors[local.key] { reason = error }
-            else if let current, self.error == nil {
-                if current == mode && effective[local.key] == mode { return nil }
-                reason = InterfaceMessage { L10n.format("后台当前生效的是「%@」。", current.title) }
-            } else {
-                reason = "暂时无法获得该会话的最新状态。"
-            }
-            return InterfaceMessage { local.title + " (" + local.name + ") · " + reason.text }
-        }
-        if batch {
-            let summary = InterfaceMessage { L10n.format("%lld/%lld 个本机会话已设为%@", targets.count - failures.count, targets.count, mode.title) }
-            showTemporaryNotice(summary)
-            receiveModeError = failures.isEmpty ? nil : InterfaceMessage { ([summary] + failures).map(\.text).joined(separator: "\n") }
-        } else if own?.key == targets.first?.key {
-            receiveModeError = failures.first
-        }
-    }
-
+    var tier: String? { directory?.sessions.first { $0.person == directory?.person && $0.name == selectedLocal }?.tier }
     func start() async {
-        while !Task.isCancelled {
-            await refresh()
-            do { try await Task.sleep(for: .seconds(3)) } catch { break }
+        guard !running else { return }; running = true
+        defer { running = false }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.pollDirectory() }
+            while !Task.isCancelled {
+                await refresh()
+                do { try await Task.sleep(for: .seconds(3)) } catch { break }
+            }
+            group.cancelAll()
         }
+    }
+
+    private func pollDirectory() async {
+        while !Task.isCancelled {
+            await refreshDirectory()
+            do { try await Task.sleep(for: .seconds(2)) } catch { break }
+        }
+    }
+
+    func refreshDirectory() async {
+        guard !leavingNetwork else { return }
+        directoryRevision += 1
+        let revision = directoryRevision, departure = departureCount
+        do {
+            let current = try await presenceService.currentDirectory()
+            guard !leavingNetwork, departure == departureCount, revision == directoryRevision else { return }
+            directoryError = nil
+            updateDirectory(current)
+            if !mySessions.isEmpty { updatePersonalPresence(in: current) }
+        } catch {
+            guard !leavingNetwork, departure == departureCount, revision == directoryRevision else { return }
+            directoryError = error.localizedDescription
+        }
+    }
+
+    private func updateDirectory(_ current: Directory) {
+        if directory?.networkID != current.networkID {
+            messageCache.removeAll()
+            messages = []
+            conversations = []
+        }
+        if directory != current { directory = current }
+    }
+
+    private func updatePersonalPresence(in current: Directory) {
+        let local = Set(current.sessions.filter { current.isLocal($0) && $0.available }.map(\.address))
+        let updated = mySessions.map { session -> PersonalSession in
+            var item = session
+            switch session.connection {
+            case let .online(address), let .offline(address):
+                let baseAddress = address.split(separator: "@", maxSplits: 1).first.map(String.init) ?? address
+                let reachable = local.contains(baseAddress)
+                item.connection = reachable ? .online(address) : .offline(address)
+            case .paused, .notJoined: break
+            }
+            return item
+        }
+        if updated != mySessions { mySessions = updated }
     }
     private func changedConversation() {
-        selectionGeneration += 1
-        readingFrom = nil
-        let cached = messageCache[conversationKey]
+        let cached = messageCache[historyKey]
         waitingForHistory = cached == nil
         messages = cached ?? []
         hasEarlier = false
@@ -234,29 +195,18 @@ final class NetworkModel: ObservableObject {
         repeat {
             requestAgain = false
             let local = selectedLocal, peer = selectedPeer
-            let generation = selectionGeneration, floor = readingFrom, network = directory?.networkID
             do {
-                let snapshot = try await service.snapshot(local: local, peer: peer, readingFrom: floor, readingNetwork: network)
+                let snapshot = try await service.snapshot(local: local, peer: peer, acrossLocalIdentities: true)
                 guard !leavingNetwork, departure == departureCount else { return }
-                guard generation == selectionGeneration, floor == readingFrom else { requestAgain = true; continue }
-                if network != snapshot.directory.networkID {
-                    selectionGeneration += 1
-                    readingFrom = nil
-                }
-                if directory != snapshot.directory { directory = snapshot.directory }
+                guard local == selectedLocal, peer == selectedPeer else { requestAgain = true; continue }
+                if directory == nil { updateDirectory(snapshot.directory) }
+                guard directory?.networkID == snapshot.directory.networkID else { continue }
                 if locals != snapshot.localSessions { locals = snapshot.localSessions }
-                let savedKey = UserDefaults.standard.string(forKey: "selectedLocalKey" + preferenceScope)
-                if let savedKey, let sender = locals.first(where: { $0.key == savedKey }), sender.name != selectedLocal {
-                    selectedLocal = sender.name
-                    requestAgain = true
-                    continue
+                if unjoinedCodexSessions != snapshot.unjoinedCodexSessions {
+                    unjoinedCodexSessions = snapshot.unjoinedCodexSessions
                 }
-                if let own, savedKey == nil {
-                    UserDefaults.standard.set(own.key, forKey: "selectedLocalKey" + preferenceScope)
-                }
-                let defaultSender = locals.first(where: { !$0.historyOnly })?.name ?? ""
-                if !locals.contains(where: { $0.name == selectedLocal }), selectedLocal != defaultSender {
-                    selectedLocal = defaultSender
+                if !locals.contains(where: { $0.name == selectedLocal }), selectedLocal != (locals.first?.name ?? "") {
+                    selectedLocal = locals.first?.name ?? ""
                     requestAgain = true
                     continue
                 }
@@ -265,107 +215,44 @@ final class NetworkModel: ObservableObject {
                 if waitingForHistory { waitingForHistory = false }
                 if conversations != snapshot.conversations { conversations = snapshot.conversations }
                 if hasEarlier != snapshot.hasEarlier { hasEarlier = snapshot.hasEarlier }
-                messageCache[conversationKey] = Array(snapshot.messages.suffix(100))
-                if messages != snapshot.messages { messages = snapshot.messages }
+                let namedMessages = displayTitles(in: snapshot.messages)
+                messageCache[historyKey] = namedMessages
+                if messages != namedMessages { messages = namedMessages }
                 if !peers.contains(where: { $0.address == selectedPeer }), selectedPeer != (peers.first?.address ?? "") {
                     selectedPeer = peers.first?.address ?? ""
                     requestAgain = true
                 }
             } catch {
                 guard !leavingNetwork, departure == departureCount else { return }
-                guard generation == selectionGeneration, floor == readingFrom else { requestAgain = true; continue }
-                if error is ReasonService.MembershipEnded { clearAfterDeparture(); return }
-                self.error = InterfaceMessage { error.localizedDescription }
+                guard local == selectedLocal, peer == selectedPeer else { requestAgain = true; continue }
+                self.error = error.localizedDescription
             }
         } while requestAgain && !Task.isCancelled
     }
+    private func displayTitles(in messages: [Message]) -> [Message] {
+        let titles = Dictionary(locals.map { ($0.name, $0.title) }, uniquingKeysWith: { first, _ in first })
+        return messages.map { original in
+            var message = original
+            message.localTitle = titles[message.local]
+            return message
+        }
+    }
+
     func send() async {
         guard canSend, let network = directory?.networkID else { return }
         let local = selectedLocal, peer = selectedPeer, item = options, key = conversationKey
         sending = true; notice = "发送中…"
         do {
-            guard let sender = own, sender.name == local else { throw LocalSenderOffline() }
-            let status = try await service.send(network: network, local: local, expectedKey: sender.key, to: peer, body: item.text, files: item.files, notify: item.notify)
+            let status = try await service.send(network: network, local: local, to: peer, body: item.text, files: item.files, notify: item.notify)
             if drafts[key] == item { drafts.removeValue(forKey: key) }
             if key == conversationKey { notice = status }
             await refresh()
             if key == conversationKey { sentCount += 1 }
-        } catch is LocalSenderOffline {
-            if key == conversationKey { notice = "本次消息未发送。" }
-            await refresh()
         } catch {
-            if key == conversationKey { notice = InterfaceMessage { error.localizedDescription + L10n.text("；请确认投递状态后再重试。") } }
+            if key == conversationKey { notice = error.localizedDescription + "；请确认投递状态后再重试。" }
         }
         sending = false
     }
-    func connectionTargets(disconnect: Bool) -> [LocalSession] {
-        eligibleLocalSessions(with: disconnect ? .online : .offline)
-    }
-
-    private func eligibleLocalSessions(with status: SenderPresence) -> [LocalSession] {
-        guard online, !sending, !leavingNetwork, changingSession == nil, !changingAllConnections else { return [] }
-        return locals.filter { $0.hasRegistration && presence(for: $0) == status }
-    }
-
-    func changeAllConnections(network: String, disconnect: Bool) async {
-        let targets = connectionTargets(disconnect: disconnect)
-        guard !targets.isEmpty, directory?.networkID == network else { return }
-        changingAllConnections = true
-        defer { changingAllConnections = false }
-        await changeConnections(targets, network: network, disconnect: disconnect, batch: true)
-    }
-
-    func changeSenderConnection(_ local: LocalSession, network: String, disconnect: Bool) async {
-        guard own?.key == local.key, connectionTargets(disconnect: disconnect).contains(where: { $0.key == local.key }) else { return }
-        await changeConnections([local], network: network, disconnect: disconnect, batch: false)
-    }
-
-    private func changeConnections(_ targets: [LocalSession], network: String, disconnect: Bool, batch: Bool) async {
-        guard directory?.networkID == network, changingSession == nil, !sending, !leavingNetwork else { return }
-        let key = conversationKey
-        var errors: [String: InterfaceMessage] = [:]
-        defer { changingSession = nil; reconnectingKey = nil; disconnectingKey = nil }
-        for local in targets {
-            changingSession = local.key
-            disconnectingKey = disconnect ? local.key : nil
-            reconnectingKey = disconnect ? nil : local.key
-            do {
-                if disconnect {
-                    try await service.removeLocal(local, network: network, keepListed: true)
-                } else {
-                    try await service.reconnectLocal(local, network: network)
-                }
-            } catch {
-                errors[local.key] = InterfaceMessage { error.localizedDescription }
-            }
-        }
-        await refresh()
-        guard directory?.networkID == network else { return }
-        reconnectingKey = nil
-        let failures = targets.compactMap { local -> InterfaceMessage? in
-            let current = locals.first { $0.key == local.key }
-            if let current, presence(for: current) == (disconnect ? .offline : .online), errors[local.key] == nil { return nil }
-            let reason = errors[local.key] ?? "后台尚未确认会话状态，请稍后刷新。"
-            return batch ? InterfaceMessage { local.title + " (" + local.name + ") · " + reason.text } : reason
-        }
-        if batch {
-            let summary = InterfaceMessage { L10n.format(disconnect ? "已断开 %lld/%lld 个本机会话" : "已接入 %lld/%lld 个本机会话", targets.count - failures.count, targets.count) }
-            showTemporaryNotice(summary)
-            connectionReport = failures.isEmpty ? nil : InterfaceMessage { ([summary] + failures).map(\.text).joined(separator: "\n") }
-        } else if key == conversationKey {
-            notice = failures.first ?? ""
-        }
-    }
-    private func showTemporaryNotice(_ summary: InterfaceMessage) {
-        notice = summary
-        noticeExpiry = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(3)) }
-            catch { return }
-            guard !Task.isCancelled else { return }
-            self?.notice = ""
-        }
-    }
-
     func refreshMySessions() async {
         guard !loadingMySessions else { return }
         loadingMySessions = true
@@ -374,7 +261,7 @@ final class NetworkModel: ObservableObject {
             mySessions = try await service.personalSessions()
             mySessionsError = nil
         } catch {
-            mySessionsError = InterfaceMessage { error.localizedDescription }
+            mySessionsError = error.localizedDescription
         }
     }
     func joinMySession(_ session: PersonalSession) async {
@@ -395,71 +282,33 @@ final class NetworkModel: ObservableObject {
             if joining {
                 let address = try await service.joinPersonalSession(session.id)
                 if case .paused = session.connection, !session.supportsImmediateJoin {
-                    mySessionsNotice = InterfaceMessage { L10n.format("已允许 %@ 重新接入", address) }
+                    mySessionsNotice = "已允许 \(address) 重新接入"
                 } else {
-                    mySessionsNotice = InterfaceMessage { L10n.format("已加入 %@", address) }
+                    unjoinedCodexSessions.removeAll { $0.id == session.id }
+                    mySessionsNotice = "已加入 \(address)"
                 }
             } else {
                 let address = try await service.leavePersonalSession(session.id)
-                mySessionsNotice = InterfaceMessage { L10n.format("%@ 已退出 Reason Network", address) }
+                mySessionsNotice = "\(address) 已退出 Reason Network"
             }
+            await refreshDirectory()
             await refreshMySessions()
             await refresh()
         } catch {
-            mySessionsError = InterfaceMessage { error.localizedDescription }
+            mySessionsError = error.localizedDescription
         }
     }
-    func deleteSenderHistory(network: String, sender: LocalSession) async throws {
-        guard directory?.networkID == network, own?.key == sender.key, selectedLocal == sender.name,
-              !leavingNetwork else { throw NetworkError("会话状态已变化，请刷新后重试。") }
-        try await service.deleteSenderHistory(network: network, sender: sender)
-        let prefix = network + "/" + sender.name + "/"
-        messageCache = messageCache.filter { !$0.key.hasPrefix(prefix) }
-        if directory?.networkID == network && own?.key == sender.key {
-            selectionGeneration += 1
-            messages = []
-            conversations = []
-            hasEarlier = false
-            readingFrom = nil
-        }
-        await refresh()
-    }
-
-    func deleteLocalHistory(network: String, local: String, peer: String, deletedPeerKey: String? = nil) async throws {
-        guard directory?.networkID == network, selectedLocal == local, !leavingNetwork else {
-            throw NetworkError("会话状态已变化，请刷新后重试。")
-        }
-        try await service.deleteLocalHistory(network: network, local: local, peer: peer, deletedPeerKey: deletedPeerKey)
-        messageCache.removeValue(forKey: network + "/" + local + "/" + peer)
-        if directory?.networkID == network && selectedLocal == local {
-            selectionGeneration += 1
-            conversations.removeAll { $0.address == peer }
-            if selectedPeer == peer { readingFrom = nil; messages = []; hasEarlier = false }
-        }
-        await refresh()
-    }
-
-    func removeDevice(_ device: Device, network: String) async throws {
-        guard directory?.networkID == network, directory?.managesNetwork == true, !device.isMe else {
-            throw NetworkError("当前 Network 已变化，请重新确认。")
-        }
-        try await service.removeDevice(device.endpoint, network: network)
-        await refresh()
-    }
-    func leaveNetwork(_ id: String, dissolving: Bool = false) async throws {
+    func leaveNetwork(_ id: String) async throws {
         guard directory?.networkID == id, !leavingNetwork, !sending, changingSession == nil else {
             throw NetworkError("Network 状态已变化或有操作正在进行，请稍后重试。")
         }
         leavingNetwork = true
         defer { leavingNetwork = false }
-        try await service.leaveNetwork(expected: id, dissolving: dissolving)
-        clearAfterDeparture()
-    }
-    private func clearAfterDeparture() {
-        selectionGeneration += 1
-        readingFrom = nil
+        try await service.leaveNetwork(expected: id)
         directory = nil
+        directoryError = nil
         locals = []
+        unjoinedCodexSessions = []
         conversations = []
         messages = []
         messageCache.removeAll()
@@ -475,13 +324,12 @@ final class NetworkModel: ObservableObject {
     func supportsSessionExit() async throws -> Bool { try await service.supportsSessionExit() }
 
     func exitLocal(_ local: LocalSession) async throws -> String {
-        guard own?.key == local.key, let network = directory?.networkID, !sending, !leavingNetwork, changingSession == nil else { throw NetworkError("本机会话已变化，请重新选择。") }
+        guard own?.key == local.key, changingSession == nil else { throw NetworkError("本机会话已变化，请重新选择。") }
         changingSession = local.key
         defer { changingSession = nil }
-        let address = (directory?.person ?? "") + "/" + local.name
-        try await service.removeLocal(local, network: network)
+        let address = try await service.leavePersonalSession(local.key)
         await refresh()
-        if selectedLocal == local.name { selectedLocal = locals.first(where: { !$0.historyOnly && $0.key != local.key })?.name ?? "" }
+        if selectedLocal == local.name { selectedLocal = locals.first(where: { $0.key != local.key })?.name ?? "" }
         return address
     }
 
@@ -489,10 +337,7 @@ final class NetworkModel: ObservableObject {
     func diagnose() async {
         guard !diagnosing else { return }; diagnosing = true
         defer { diagnosing = false }
-        do {
-            let report = try await service.diagnose(localKey: own?.key)
-            doctor = report.text.isEmpty ? "本次检查未返回诊断信息。" : report
-        }
-        catch { doctor = InterfaceMessage { error.localizedDescription } }
+        do { doctor = try await service.diagnose().nonEmpty ?? "本次检查未返回诊断信息。" }
+        catch { doctor = error.localizedDescription }
     }
 }

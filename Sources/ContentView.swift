@@ -7,7 +7,6 @@ struct ContentView: View {
     @State private var showStatus = false
     @State private var composerHeight: CGFloat = 70
     @State private var editorHeight: CGFloat = 46
-    @State private var senderHintHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var composing = false
@@ -17,7 +16,7 @@ struct ContentView: View {
     private struct AttachmentPreview: Identifiable {
         let id = UUID()
         let name: String
-        let text: InterfaceMessage
+        let text: String
     }
 
 
@@ -34,27 +33,23 @@ struct ContentView: View {
             let sidebarLimit = min(maximumSidebarWidth, window.size.width - minimumDetailWidth - 1)
             splitView(narrowestDetail: narrowestDetail, sidebarLimit: max(185, sidebarLimit))
         }
+        .frame(minWidth: 540, minHeight: 520)
         .disabled(model.leavingNetwork)
         .overlay {
             if model.leavingNetwork {
-                ProgressView(L10n.text("正在退出 Network…")).padding(18)
+                ProgressView("正在退出 Network…").padding(18)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .task(id: ObjectIdentifier(model)) { await model.start() }
-        .alert(L10n.text("接收模式未切换或未确认"), isPresented: Binding(get: { model.receiveModeError != nil },
-                                                  set: { if !$0 { model.receiveModeError = nil } })) {
-            Button(L10n.text("好"), role: .cancel) {}
-        } message: { Text(model.receiveModeError?.text ?? "") }
-        .alert(L10n.text("批量连接结果"), isPresented: Binding(get: { model.connectionReport != nil },
-                                              set: { if !$0 { model.connectionReport = nil } })) {
-            Button(L10n.text("好"), role: .cancel) {}
-        } message: { Text(model.connectionReport?.text ?? "") }
+        .task { await model.start() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refreshDirectory() }
+        }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): model.attach(urls, to: pickerConversation)
             case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError { model.notice = InterfaceMessage { error.localizedDescription } }
+                if (error as NSError).code != NSUserCancelledError { model.notice = error.localizedDescription }
             }
         }
         .sheet(item: $preview) { item in
@@ -62,14 +57,13 @@ struct ContentView: View {
                 HStack {
                     Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Button(L10n.text("完成")) { preview = nil }.keyboardShortcut(.cancelAction)
+                    Button("完成") { preview = nil }.keyboardShortcut(.cancelAction)
                 }
                 ScrollView {
-                    Text(verbatim: item.text.text).font(.system(.body, design: .monospaced))
+                    Text(verbatim: item.text).font(.system(.body, design: .monospaced))
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.padding(20).frame(minWidth: 440, minHeight: 300)
-                .networkSheetBackground()
         }
     }
 
@@ -78,14 +72,14 @@ struct ContentView: View {
             ConversationSidebar()
                 .background(SidebarSizing())
                 .navigationSplitViewColumnWidth(min: 185, ideal: min(220, sidebarLimit), max: sidebarLimit)
-                .navigationTitle(L10n.text("会话"))
+                .navigationTitle("会话")
         } detail: {
             ZStack(alignment: .bottom) {
                 history.clipped()
                 composer
-                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { composerHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
-            .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea(.container, edges: .top))
+            .background((colorScheme == .dark ? Color.black : Color.white).ignoresSafeArea(.container, edges: .top))
             .foregroundStyle(.primary)
             .frame(minWidth: minimumDetailWidth)
             .toolbar {
@@ -110,7 +104,7 @@ struct ContentView: View {
 
     private func conversationTitle(maxWidth: CGFloat) -> some View {
         let peer = model.peer
-        let title = peer?.title ?? L10n.text("选择会话")
+        let title = peer?.title ?? "选择会话"
         let address = peer?.address ?? "Reason Network"
         let singleLineTitle = title.components(separatedBy: .newlines)
             .filter { !$0.isEmpty }.joined(separator: " ")
@@ -120,17 +114,12 @@ struct ContentView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color(nsColor: .labelColor))
                 .truncationMode(.tail)
-            HStack(spacing: 5) {
-                Text(address)
-                    .font(.system(size: 10, design: .monospaced))
-                    .truncationMode(.middle)
+            HStack(spacing: 6) {
+                if peer?.usesGeneratedCodexAddress != true {
+                    Text(address).font(.system(size: 10, design: .monospaced)).truncationMode(.middle)
+                }
                 if let peer {
-                    let status = model.online ? peer.statusText : L10n.text("状态未知")
-                    Text(status)
-                        .font(.system(size: 10))
-                        .layoutPriority(1)
-                        .contentTransition(reduceMotion ? .identity : .numericText())
-                        .animation(conversationFade, value: status)
+                    Text(peer.statusText).font(.system(size: 10)).layoutPriority(1)
                 }
             }
             .foregroundStyle(Color(nsColor: .secondaryLabelColor))
@@ -145,40 +134,18 @@ struct ContentView: View {
     }
 
     private var statusButton: some View {
-        let indicator = model.senderPresence
-        // Reserve the longest label's toolbar slot so AppKit doesn't move the button during a transition.
-        return statusLabel(.missing)
-            .hidden()
-            .accessibilityHidden(true)
-            .overlay(alignment: .trailing) {
-                Button { showStatus.toggle() } label: {
-                    statusLabel(indicator)
-                        .background(Capsule().stroke(Color.primary.opacity(0.16), lineWidth: 1))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.text("本机会话状态"))
-                .accessibilityValue(L10n.text(indicator.rawValue))
-                .help(L10n.text("当前本机会话 · ") + L10n.text(indicator.rawValue) + L10n.text("。点击查看设备状态。"))
-                .popover(isPresented: $showStatus, arrowEdge: .bottom) { StatusView().environmentObject(model) }
+        Button { showStatus.toggle() } label: {
+            HStack(spacing: 7) {
+                Circle().fill(model.localServiceConnected ? Color.primary.opacity(0.85) : Color.gray).frame(width: 6, height: 6)
+                Text(model.localServiceStatus)
+                    .font(.system(size: 12, weight: .medium))
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: indicator)
-    }
-
-    private func statusLabel(_ indicator: SenderPresence) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: indicator.symbol)
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(indicator.color)
-                .frame(width: 8)
-                .contentTransition(.opacity)
-            Text(indicator.shortLabel)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .contentTransition(reduceMotion ? .identity : .numericText())
+            .padding(.horizontal, 13).padding(.vertical, 7)
+            .background(Capsule().stroke(Color.primary.opacity(0.16), lineWidth: 1))
+            .contentShape(Capsule())
         }
-        .fixedSize()
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        .buttonStyle(.plain).help("本机连接、设备和发送身份")
+        .popover(isPresented: $showStatus, arrowEdge: .bottom) { StatusView().environmentObject(model) }
     }
     private var history: some View {
         ZStack {
@@ -188,25 +155,23 @@ struct ContentView: View {
                                 sentCount: model.sentCount, overlayInset: composerHeight, hasEarlier: model.hasEarlier,
                                 earlier: model.loadEarlier, openAttachment: { file in
                                     Task {
-                                        let text: InterfaceMessage
-                                        do {
-                                            let contents = try await model.readAttachment(file)
-                                            text = InterfaceMessage { contents }
-                                        } catch { text = InterfaceMessage { error.localizedDescription } }
+                                        let text: String
+                                        do { text = try await model.readAttachment(file) }
+                                        catch { text = error.localizedDescription }
                                         preview = AttachmentPreview(name: file.name, text: text)
                                     }
                                 })
-                .id(model.conversationKey)
+                .id(model.historyKey)
                 .transition(.opacity)
         }
-        .animation(conversationFade, value: model.conversationKey)
+        .animation(conversationFade, value: model.historyKey)
         .overlay(alignment: .top) {
             if let error = model.error {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.circle")
-                    Text(error.text).textSelection(.enabled).lineLimit(3)
+                    Text(error).textSelection(.enabled).lineLimit(3)
                     Spacer()
-                    Button(L10n.text("重试")) { Task { await model.refresh() } }
+                    Button("重试") { Task { await model.refresh() } }
                 }
                 .font(.system(size: 12)).padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -215,11 +180,12 @@ struct ContentView: View {
         }
     }
     private var composer: some View {
-        let readOnlyReason = model.own?.restriction.map { L10n.format("本机会话%@", $0.title) }
-            ?? model.peer?.restriction.map { L10n.format("收件会话%@", $0.title) }
-        let showsSenderHint = readOnlyReason != nil || model.senderOffline
-        return VStack(alignment: .leading, spacing: 0) {
-            ComposerNotice(text: model.notice.text)
+        VStack(alignment: .leading, spacing: 4) {
+            if !model.notice.isEmpty {
+                Text(model.notice)
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
             if !model.options.files.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -230,109 +196,60 @@ struct ContentView: View {
                                     Text(verbatim: file.lastPathComponent).lineLimit(1)
                                     Image(systemName: "xmark").imageScale(.small)
                                 }
-                            }.buttonStyle(.bordered).controlSize(.small).help(L10n.text("移除 ") + file.lastPathComponent)
+                            }.buttonStyle(.bordered).controlSize(.small).help("移除 " + file.lastPathComponent)
                         }
                     }
                 }.scrollIndicators(.hidden)
-                .padding(.bottom, 4)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Button { showStatus = true } label: {
-                    Label(readOnlyReason.map { $0 + L10n.text(" · 仅可查看记录") } ?? L10n.text("本机会话离线 · 查看接入选项"),
-                          systemImage: "network.slash")
-                }
-                .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 18).padding(.top, 10)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { senderHintHeight = $0 }
-                .modifier(SenderHintViewport(height: showsSenderHint ? senderHintHeight : 0))
-                .opacity(showsSenderHint ? 1 : 0)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: showsSenderHint)
-                .disabled(!showsSenderHint)
-                .allowsHitTesting(showsSenderHint)
-                .accessibilityHidden(!showsSenderHint)
-                ZStack(alignment: .bottomTrailing) {
-                    DraftField(text: Binding(get: { model.draft }, set: { model.draft = $0 }),
-                               focused: $composing,
-                               heightChanged: { editorHeight = $0 }, onSend: { Task { await model.send() } })
-                        .id(model.conversationKey)
-                        .padding(.leading, 32)
-                        .frame(height: editorHeight)
-                        .frame(maxWidth: .infinity)
-                    HStack {
-                        Menu {
-                            Button(L10n.text("添加文本附件…"), systemImage: "paperclip") {
-                                pickerConversation = model.conversationKey
-                                pickingFiles = true
-                            }
-                            Toggle(L10n.text("在对方电脑上弹窗提醒"), isOn: $model.options.notify)
-                        } label: {
-                            Image(systemName: model.options.notify ? "bell.fill" : "plus")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(colorScheme == .dark ? Color(white: 0.92) : Color(white: 0.22))
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
+            ZStack(alignment: .bottomTrailing) {
+                DraftField(text: Binding(get: { model.draft }, set: { model.draft = $0 }),
+                           focused: $composing,
+                           heightChanged: { editorHeight = $0 }, onSend: { Task { await model.send() } })
+                    .id(model.conversationKey)
+                    .padding(.leading, 32)
+                    .frame(height: editorHeight)
+                    .frame(maxWidth: .infinity)
+                HStack {
+                    Menu {
+                        Button("添加文本附件…", systemImage: "paperclip") {
+                            pickerConversation = model.conversationKey
+                            pickingFiles = true
                         }
-                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                        .disabled(model.selectedLocal.isEmpty || model.selectedPeer.isEmpty)
-                        .accessibilityLabel(L10n.text("附件与发送选项")).help(L10n.text("附件与发送选项"))
-                        Spacer()
-                        Button { Task { await model.send() } } label: {
-                            ZStack {
-                                Circle().fill(Color.primary.opacity(model.canSend ? 0.92 : 0.08))
-                                if model.sending {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(model.canSend ? Color(nsColor: .textBackgroundColor) : .secondary)
-                                }
-                            }
+                        Toggle("在对方电脑上弹窗提醒", isOn: $model.options.notify)
+                    } label: {
+                        Image(systemName: model.options.notify ? "bell.fill" : "plus")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(colorScheme == .dark ? Color(white: 0.92) : Color(white: 0.22))
                             .frame(width: 28, height: 28)
-                        }
-                        .buttonStyle(.plain).disabled(!model.canSend)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .help(L10n.text("发送消息（Enter），换行（Shift＋Enter）")).accessibilityLabel(model.sending ? L10n.text("发送中") : L10n.text("发送消息"))
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 12).padding(.bottom, 9)
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    .disabled(model.selectedLocal.isEmpty || model.selectedPeer.isEmpty)
+                    .accessibilityLabel("附件与发送选项").help("附件与发送选项")
+                    Spacer()
+                    Button { Task { await model.send() } } label: {
+                        ZStack {
+                            Circle().fill(Color.primary.opacity(model.canSend ? 0.92 : 0.08))
+                            if model.sending {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(model.canSend ? Color(nsColor: .textBackgroundColor) : .secondary)
+                            }
+                        }
+                        .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain).disabled(!model.canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("发送消息（Enter），换行（Shift＋Enter）").accessibilityLabel(model.sending ? "发送中" : "发送消息")
                 }
+                .padding(.horizontal, 12).padding(.bottom, 9)
             }
             .modifier(ComposerGlass(focused: composing))
             .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: editorHeight)
         }
         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
-    }
-}
-
-private struct ComposerNotice: View {
-    let text: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !text.isEmpty {
-                Text(text)
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .accessibilityAddTraits(.updatesFrequently)
-                    .padding(.bottom, 4)
-                    .transition(.opacity.combined(with: .offset(y: 4)))
-            }
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: text)
-    }
-}
-
-// Interpolate the height reported to the glass shell, keeping the native editor anchored below.
-private struct SenderHintViewport: AnimatableModifier {
-    var height: CGFloat
-    var animatableData: CGFloat {
-        get { height }
-        set { height = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        content.frame(height: height, alignment: .bottomLeading).clipped()
     }
 }
 
@@ -468,7 +385,7 @@ private final class DraftEditor: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty else { return }
-        NSAttributedString(string: L10n.text("输入消息…"), attributes: [
+        NSAttributedString(string: "输入消息…", attributes: [
             .font: font ?? NSFont.systemFont(ofSize: 14),
             .foregroundColor: NSColor(name: nil) { appearance in
                 appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -479,14 +396,12 @@ private final class DraftEditor: NSTextView {
 }
 
 private struct DraftField: NSViewRepresentable {
-    @Environment(\.locale) private var locale
     @Binding var text: String
     @Binding var focused: Bool
     let heightChanged: (CGFloat) -> Void
     let onSend: () -> Void
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var editorLocale: Locale?
         var parent: DraftField
         var requestedHeight: CGFloat?
         init(_ parent: DraftField) { self.parent = parent }
@@ -553,6 +468,7 @@ private struct DraftField: NSViewRepresentable {
         editor.defaultParagraphStyle = paragraph
         editor.typingAttributes = [.font: editor.font!, .foregroundColor: NSColor.labelColor,
                                    .paragraphStyle: paragraph]
+        editor.setAccessibilityLabel("消息内容")
         editor.delegate = context.coordinator
         scroll.documentView = editor
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -563,11 +479,6 @@ private struct DraftField: NSViewRepresentable {
         let scroll = host.scroll
         context.coordinator.parent = self
         guard let editor = scroll.documentView as? DraftEditor else { return }
-        if context.coordinator.editorLocale != locale {
-            context.coordinator.editorLocale = locale
-            editor.setAccessibilityLabel(L10n.text("消息内容"))
-            editor.needsDisplay = true
-        }
         if editor.string != text, !editor.hasMarkedText() {
             let selection = editor.selectedRange()
             editor.string = text
@@ -628,97 +539,7 @@ private struct GroupHeading: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .accessibilityValue(expanded ? L10n.text("已展开") : L10n.text("已收起"))
-    }
-}
-
-private extension SenderPresence {
-    var color: Color {
-        switch self {
-        case .online: Color(nsColor: .systemGreen)
-        case .offline: Color(nsColor: .systemRed)
-        default: .secondary
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .online: "circle.fill"
-        case .offline: "circle"
-        case .reconnecting: "circle.lefthalf.filled"
-        case .archived: "archivebox"
-        case .missing, .unverified: "questionmark.circle"
-        case .history: "clock"
-        case .unknown: "minus.circle"
-        }
-    }
-
-    var menuImage: Image {
-        let size = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-        let palette = NSImage.SymbolConfiguration(paletteColors: [NSColor(color)])
-        guard let symbolImage = NSImage(systemSymbolName: symbol, accessibilityDescription: L10n.text(rawValue))?
-            .withSymbolConfiguration(size.applying(palette)) else { return Image(systemName: symbol) }
-        // The native menu scales its image slot. Center the smaller glyph on a full-size canvas.
-        let menuIcon = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { bounds in
-            let scale = 8 / max(symbolImage.size.width, symbolImage.size.height)
-            let size = NSSize(width: symbolImage.size.width * scale, height: symbolImage.size.height * scale)
-            let rect = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                              width: size.width, height: size.height)
-            symbolImage.draw(in: rect)
-            return true
-        }
-        return Image(nsImage: menuIcon).renderingMode(.original)
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .reconnecting: L10n.text(SenderPresence.offline.rawValue)
-        case .unknown: L10n.text("未知")
-        case .history: L10n.text("历史")
-        default: L10n.text(rawValue)
-        }
-    }
-}
-
-private struct LocalSessionChoices: View {
-    @EnvironmentObject private var model: NetworkModel
-
-    private func choices(_ sessions: [LocalSession]) -> some View {
-        ForEach(sessions) { session in
-            let presence = model.presence(for: session)
-            Toggle(isOn: Binding(get: { model.selectedLocal == session.name },
-                                 set: { _ in model.selectedLocal = session.name })) {
-                Label {
-                    Text(session.title + (session.restriction.map { " · " + $0.title } ?? ""))
-                } icon: { presence.menuImage }
-            }
-            .accessibilityLabel(L10n.format("%@，%@", session.title, L10n.text(presence.rawValue)))
-            .help(session.name)
-        }
-    }
-
-    var body: some View {
-        choices(model.locals.filter { !$0.historyOnly })
-        let history = model.locals.filter { $0.historyOnly }
-        if !history.isEmpty {
-            Menu(L10n.text("历史会话")) { choices(history) }
-        }
-    }
-}
-
-private struct ScrollEdgeMask: View {
-    static let depth: CGFloat = 16
-    let edge: VerticalEdge
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if edge == .bottom { Color.white }
-            LinearGradient(colors: [.clear, .white],
-                           startPoint: edge == .top ? .top : .bottom,
-                           endPoint: edge == .top ? .bottom : .top)
-                .frame(height: Self.depth)
-            if edge == .top { Color.white }
-        }
+        .accessibilityValue(expanded ? "已展开" : "已收起")
     }
 }
 
@@ -733,199 +554,139 @@ private struct ConversationSidebar: View {
     }
     @State private var page: Page?
     @State private var settingsOpen = false
-    private struct HistoryDeletion { let network, team, local, peer, title: String; let deletedPeerKey: String? }
-    private struct SenderDeletion { let network, team: String; let sender: LocalSession }
-    @State private var senderDeletion: SenderDeletion?
-    @State private var historyDeletion: HistoryDeletion?
-    @State private var historyFailure: InterfaceMessage?
-    private struct DeviceRemoval { let device: Device; let network: String; let team: String }
-    @State private var removal: DeviceRemoval?
-    @State private var removeFailure: InterfaceMessage?
     @State private var confirmingLeave = false
     @State private var leaveTarget: Directory?
-    @State private var leaveFailure: InterfaceMessage?
+    @State private var leaveFailure: String?
 
-    @State private var toggledGroups: Set<[String]> = []
+    @State private var collapsed: Set<[String]> = []
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var terms: [Substring] { query.split(whereSeparator: \.isWhitespace) }
 
-    private var senderMenu: some View {
-        let indicator = model.senderPresence
-        let title = model.own?.title ?? model.selectedLocal.nonEmpty ?? L10n.text("选择本机会话")
-        return HStack(spacing: 6) {
-            Image(systemName: indicator.symbol)
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(indicator.color)
-                .frame(width: 10, height: 12)
-                .contentTransition(.opacity)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: indicator)
-                .help(L10n.text("本机会话 · ") + L10n.text(indicator.rawValue))
-                .accessibilityHidden(true)
-            Menu {
-                LocalSessionChoices()
-                if let sender = model.own, sender.canDeleteHistory, model.error == nil,
-                   let directory = model.directory, let network = directory.networkID {
-                    Divider()
-                    Button(role: .destructive) {
-                        senderDeletion = SenderDeletion(network: network, team: directory.team ?? network, sender: sender)
-                    } label: { Label(L10n.text("删除此会话的本机记录"), systemImage: "trash") }
-                }
-            } label: {
-                Text(title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
-            .accessibilityLabel(L10n.text("选择本机会话"))
-            .accessibilityValue(L10n.format("%@，%@", title, L10n.text(indicator.rawValue)))
-            .help(title + "\n" + model.selectedLocal + " · " + L10n.text(indicator.rawValue))
-        }
-    }
-
     private func expansion(_ key: [String]) -> Binding<Bool> {
-        let initiallyExpanded = !(key.count == 2 && key.last == "历史记录")
-        return Binding(get: { !terms.isEmpty || initiallyExpanded != toggledGroups.contains(key) }, set: { expanded in
+        Binding(get: { !terms.isEmpty || !collapsed.contains(key) }, set: { expanded in
             guard terms.isEmpty else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                if expanded == initiallyExpanded { toggledGroups.remove(key) } else { toggledGroups.insert(key) }
+                if expanded { collapsed.remove(key) } else { collapsed.insert(key) }
             }
         })
     }
 
-    // Person and agent groups use one and two components. The root history section uses none.
-    private var historyExpansion: Binding<Bool> { expansion([]) }
-
-    private enum SidebarRow: Identifiable {
-        case historySection
-        case person(String)
-        case agent(person: String, name: String)
-        case session(NetworkSession)
-
-        var id: [String] {
-            switch self {
-            case .historySection: ["historySection"]
-            case .person(let person): ["person", person]
-            case .agent(let person, let name): ["agent", person, name]
-            case .session(let session): ["session", session.person] + session.overviewID
-            }
-        }
-    }
-
-    private var visibleRows: [SidebarRow] {
+    var body: some View {
         let tokens = terms
         let sessions = model.peers.filter { session in
             let haystack = [session.person, NetworkSession.agentDisplayName(session.agent), session.title,
                             session.address, session.repo ?? "", session.machine ?? ""].joined(separator: " ")
             return tokens.allSatisfy { haystack.localizedCaseInsensitiveContains(String($0)) }
         }
-        let history = sessions.filter(\.deletableLocalHistory)
-        let groups = Dictionary(grouping: sessions.filter { !$0.deletableLocalHistory }, by: \.person)
-        var rows: [SidebarRow] = []
-        let members = model.directory?.machines.filter { device in
-            model.directory?.managesNetwork == true && !device.isMe && tokens.allSatisfy {
-                (device.person + " " + device.machine).localizedCaseInsensitiveContains(String($0))
-            }
-        } ?? []
-        for person in Set(groups.keys).union(members.map(\.person)).sorted() {
-            rows.append(.person(person))
-            guard expansion([person]).wrappedValue else { continue }
-            let agents = Dictionary(grouping: groups[person] ?? []) {
-                $0.restriction != nil ? "历史记录" : $0.offline ? "离线" : NetworkSession.agentGroupID($0.agent)
-            }
-            for name in agents.keys.sorted() {
-                rows.append(.agent(person: person, name: name))
-                if expansion([person, name]).wrappedValue {
-                    rows.append(contentsOf: (agents[name] ?? []).map(SidebarRow.session))
-                }
-            }
-        }
-        if !history.isEmpty {
-            rows.append(.historySection)
-            if historyExpansion.wrappedValue {
-                rows.append(contentsOf: history.map(SidebarRow.session))
-            }
-        }
-        return rows
-    }
-
-    var body: some View {
-        let rows = visibleRows
+        let groups = Dictionary(grouping: sessions, by: \.person)
+        let localMatches = model.unjoinedCodexSessions.filter { $0.matches(query) }
+        let unjoined = tokens.isEmpty ? Array(localMatches.lazy.filter { $0.title != "未命名对话" }.prefix(5)) : localMatches
         VStack(alignment: .leading, spacing: 0) {
             if !model.locals.isEmpty {
-                senderMenu
+                Menu {
+                    Picker("本机会话", selection: $model.selectedLocal) {
+                        ForEach(model.locals) { session in
+                            Text(session.title + (session.historyOnly ? " · 历史记录" : "")).tag(session.name)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    Text(model.own?.title ?? model.selectedLocal)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .accessibilityLabel("选择本机会话")
+                .help((model.own?.title ?? model.selectedLocal) + "\n" + model.selectedLocal)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
             VStack(spacing: 6) {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(L10n.text("搜索会话"), text: $query).textFieldStyle(.plain)
+                    TextField("搜索会话", text: $query).textFieldStyle(.plain)
                         .focused($searchFocused)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(L10n.text("清除搜索"))
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除搜索")
                     }
                 }
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
                 Button { page = .personal } label: {
-                    Label(L10n.text("我的会话"), systemImage: "person.crop.rectangle.stack")
+                    Label("我的会话", systemImage: "person.crop.rectangle.stack")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6).contentShape(Rectangle())
                 }.buttonStyle(.plain).keyboardShortcut("5")
             }
             .padding(.horizontal, 14).padding(.bottom, 6)
             .background {
-                Button(L10n.text("搜索会话")) { searchFocused = true }.keyboardShortcut("k").hidden()
+                Button("搜索会话") { searchFocused = true }.keyboardShortcut("k").hidden()
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(rows) { row in
-                        switch row {
-                        case .historySection:
-                            GroupHeading(title: L10n.text("历史会话"), icon: "clock.arrow.circlepath", expanded: historyExpansion.wrappedValue) {
-                                historyExpansion.wrappedValue.toggle()
-                            }
-                        case .person(let person):
-                            personHeading(person)
-                        case .agent(let person, let name):
-                            let branch = expansion([person, name])
-                            GroupHeading(title: NetworkSession.agentDisplayName(name), icon: "terminal", expanded: branch.wrappedValue) {
-                                branch.wrappedValue.toggle()
-                            }
-                            .padding(.leading, 13)
-                        case .session(let session):
-                            if session.deletableLocalHistory, model.error == nil, let directory = model.directory, let network = directory.networkID {
-                                peerButton(session).contextMenu {
-                                    Button(L10n.text("删除本机聊天记录"), role: .destructive) {
-                                        historyDeletion = HistoryDeletion(network: network, team: directory.team ?? network,
-                                            local: model.selectedLocal, peer: session.address, title: session.title, deletedPeerKey: session.deletedPeerKey)
+                    if !unjoined.isEmpty {
+                        Text("未加入的 Codex 对话").font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+                        ForEach(unjoined) { session in
+                            HStack(spacing: 8) {
+                                Text(session.title).font(.system(size: 12)).lineLimit(1).help(session.title)
+                                Spacer(minLength: 0)
+                                if model.changingSession == session.id {
+                                    ProgressView().controlSize(.small)
+                                } else if session.canJoin {
+                                    Button("加入") { Task { await model.joinMySession(session) } }
+                                        .buttonStyle(.plain).font(.caption)
+                                        .disabled(model.changingSession != nil)
+                                        .accessibilityLabel("加入 " + session.title)
+                                }
+                            }.padding(.vertical, 5)
+                        }
+                        if let error = model.mySessionsError {
+                            Text(error).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(groups.keys.sorted(), id: \.self) { person in
+                        let people = expansion([person])
+                        GroupHeading(title: person, icon: "person", expanded: people.wrappedValue) {
+                            people.wrappedValue.toggle()
+                        }
+                        if people.wrappedValue {
+                            let agents = Dictionary(grouping: groups[person] ?? []) { NetworkSession.agentDisplayName($0.agent) }
+                            ForEach(agents.keys.sorted(), id: \.self) { agent in
+                                let branch = expansion([person, agent])
+                                GroupHeading(title: agent, icon: "terminal", expanded: branch.wrappedValue) {
+                                    branch.wrappedValue.toggle()
+                                }.padding(.leading, 13)
+                                if branch.wrappedValue {
+                                    ForEach(agents[agent] ?? []) { session in
+                                        peerButton(session)
                                     }
                                 }
-                            } else { peerButton(session) }
+                            }
                         }
                     }
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, 10)
-                .padding(.bottom, ScrollEdgeMask.depth)
             }
-            .mask { ScrollEdgeMask(edge: .bottom) }
-            .accessibilityLabel(L10n.text("会话联系人"))
-            .onChange(of: model.peer?.deletableLocalHistory) { _, isHistory in
-                if isHistory == true { historyExpansion.wrappedValue = true }
-            }
+            .accessibilityLabel("队友会话")
             .overlay(alignment: .top) {
-                if rows.isEmpty && model.directory != nil {
-                    Text(terms.isEmpty ? L10n.text("暂无可查看的会话") : L10n.text("没有匹配的会话"))
+                if groups.isEmpty && unjoined.isEmpty && model.directory != nil {
+                    Text(terms.isEmpty ? "暂无队友会话" : "没有匹配的会话")
                         .font(.callout).foregroundStyle(.secondary).padding(.top)
                 }
             }
             HStack {
+                Button { page = .overview } label: {
+                    Label("概览", systemImage: "square.grid.2x2")
+                        .font(.system(size: 12)).padding(.horizontal, 7).frame(height: 30)
+                }
+                .buttonStyle(.plain)
                 Button { settingsOpen.toggle() } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 15))
@@ -937,17 +698,9 @@ private struct ConversationSidebar: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Button {
                             settingsOpen = false
-                            page = .overview
-                        } label: {
-                            Label(L10n.text("概览"), systemImage: "square.grid.2x2")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6).contentShape(Rectangle())
-                        }
-                        Button {
-                            settingsOpen = false
                             setup.presented = true
                         } label: {
-                            Label(L10n.text("环境配置"), systemImage: "slider.horizontal.3")
+                            Label("环境配置", systemImage: "slider.horizontal.3")
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(6).contentShape(Rectangle())
                         }
@@ -957,7 +710,7 @@ private struct ConversationSidebar: View {
                             leaveTarget = model.directory
                             confirmingLeave = true
                         } label: {
-                            Label(L10n.text("退出当前 Network"), systemImage: "rectangle.portrait.and.arrow.right")
+                            Label("退出当前 Network", systemImage: "rectangle.portrait.and.arrow.right")
                                 .foregroundStyle(.red)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(6).contentShape(Rectangle())
@@ -966,100 +719,34 @@ private struct ConversationSidebar: View {
                     }
                     .buttonStyle(.plain).padding(8).frame(width: 180)
                 }
-                .accessibilityLabel(L10n.text("设置"))
-                .help(L10n.text("设置"))
+                .accessibilityLabel("设置")
+                .help("设置")
                 Spacer()
             }
             .padding(.leading, 10)
             .padding(.vertical, 5)
         }
-        .alert(L10n.text("删除此会话的本机记录"), isPresented: Binding(get: { senderDeletion != nil }, set: { if !$0 { senderDeletion = nil } }), presenting: senderDeletion) { target in
-            Button(L10n.text("取消"), role: .cancel) {}
-            Button(L10n.text("删除本机聊天记录"), role: .destructive) {
-                Task {
-                    do { try await model.deleteSenderHistory(network: target.network, sender: target.sender) }
-                    catch { historyFailure = InterfaceMessage { error.localizedDescription } }
-                }
-            }
-        } message: { target in
-            Text(L10n.format("将清除这台 Mac 上「%@」中，会话「%@」与所有联系人的聊天记录。此操作无法撤销。", target.team, target.sender.title))
-        }
-        .alert(L10n.text("删除本机聊天记录？"), isPresented: Binding(get: { historyDeletion != nil }, set: { if !$0 { historyDeletion = nil } }), presenting: historyDeletion) { target in
-            Button(L10n.text("取消"), role: .cancel) {}
-            Button(L10n.text("删除本机聊天记录"), role: .destructive) {
-                Task {
-                    do { try await model.deleteLocalHistory(network: target.network, local: target.local, peer: target.peer, deletedPeerKey: target.deletedPeerKey) }
-                    catch { historyFailure = InterfaceMessage { error.localizedDescription } }
-                }
-            }
-        } message: { target in
-            Text(L10n.format("将清除这台 Mac 的 Reason Network 中，「%@」内本机会话 %@ 与「%@」(%@) 的聊天记录。此操作无法撤销。", target.team, target.local, target.title, target.peer))
-        }
-        .alert(L10n.text("无法删除本机聊天记录"), isPresented: Binding(get: { historyFailure != nil }, set: { if !$0 { historyFailure = nil } })) {
-            Button(L10n.text("好"), role: .cancel) {}
-        } message: { Text(historyFailure?.text ?? "") }
-        .alert(L10n.text("移除设备？"), isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { target in
-            Button(L10n.text("取消"), role: .cancel) {}
-            Button(L10n.text("移除设备"), role: .destructive) {
-                Task { do { try await model.removeDevice(target.device, network: target.network) }
-                       catch { removeFailure = InterfaceMessage { error.localizedDescription } } }
-            }
-        } message: { target in
-            Text(L10n.format("设备 %@（%@）的所有会话都将退出「%@」。邀请链接将更换。", target.device.machine, target.device.person, target.team))
-        }
-        .alert(L10n.text("无法移除设备"), isPresented: Binding(get: { removeFailure != nil }, set: { if !$0 { removeFailure = nil } })) {
-            Button(L10n.text("好"), role: .cancel) {}
-        } message: { Text(removeFailure?.text ?? "") }
-        .alert(L10n.text("退出当前 Network？"), isPresented: $confirmingLeave, presenting: leaveTarget) { target in
-            Button(L10n.text("取消"), role: .cancel) {}
-            Button(L10n.text("退出 Network"), role: .destructive) {
+        .alert("退出当前 Network？", isPresented: $confirmingLeave, presenting: leaveTarget) { target in
+            Button("取消", role: .cancel) {}
+            Button("退出 Network", role: .destructive) {
                 guard let id = target.networkID else { return }
                 Task {
                     do { try await model.leaveNetwork(id) }
-                    catch { leaveFailure = InterfaceMessage { SetupInput.redacted(error.localizedDescription) } }
+                    catch { leaveFailure = SetupInput.redacted(error.localizedDescription) }
                 }
             }
         } message: { target in
-            Text(L10n.format("这台 Mac 上的所有会话都会与「%@」断开。本机聊天记录会保留，重新加入同一个 Network 后可以继续查看。", target.team ?? L10n.text("当前 Network")))
+            Text("这台 Mac 上的所有会话都会与「" + (target.team ?? "当前 Network") + "」断开。本机聊天记录会保留，重新加入同一个 Network 后可以继续查看。")
         }
-        .alert(L10n.text("无法退出 Network"), isPresented: Binding(get: { leaveFailure != nil }, set: { if !$0 { leaveFailure = nil } })) {
-            Button(L10n.text("好"), role: .cancel) {}
-        } message: { Text(leaveFailure?.text ?? "") }
+        .alert("无法退出 Network", isPresented: Binding(get: { leaveFailure != nil }, set: { if !$0 { leaveFailure = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(leaveFailure ?? "") }
         .sheet(item: $page) { destination in
             switch destination {
             case .overview: NetworkOverview()
-            case .personal:
-                PersonalSessionsView().frame(minWidth: 540, idealWidth: 620, minHeight: 420, idealHeight: 520)
-                    .networkSheetBackground()
+            case .personal: PersonalSessionsView().frame(minWidth: 540, idealWidth: 620, minHeight: 420, idealHeight: 520)
             }
         }
-    }
-    @ViewBuilder
-    private func personHeading(_ person: String) -> some View {
-        let expanded = expansion([person])
-        let heading = GroupHeading(title: person == model.directory?.person ? person + L10n.text(" · 我") : person,
-                                   icon: "person", expanded: expanded.wrappedValue) { expanded.wrappedValue.toggle() }
-        if let directory = model.directory, let network = directory.networkID,
-           !directory.removableDevices(for: person).isEmpty {
-            let devices = directory.removableDevices(for: person)
-            heading.contextMenu {
-                if devices.count == 1, let device = devices.first {
-                    Button(L10n.format("移除设备「%@」…", device.machine), role: .destructive) {
-                        removal = DeviceRemoval(device: device, network: network, team: directory.team ?? network)
-                    }
-                } else {
-                    Menu(L10n.text("移除设备")) {
-                        ForEach(devices) { device in
-                            let duplicate = devices.filter { $0.machine == device.machine }.count > 1
-                            let title = duplicate ? device.machine + " · " + device.endpoint.prefix(8) : device.machine
-                            Button(title + " · " + device.state, role: .destructive) {
-                                removal = DeviceRemoval(device: device, network: network, team: directory.team ?? network)
-                            }
-                        }
-                    }
-                }
-            }
-        } else { heading }
     }
     private func peerButton(_ session: NetworkSession) -> some View {
         let selected = model.selectedPeer == session.address
@@ -1067,16 +754,14 @@ private struct ConversationSidebar: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.title).lineLimit(1)
-                    if session.deletableLocalHistory {
-                        Text(session.address).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    } else if session.title != session.name {
+                    if session.title != session.name && !session.usesGeneratedCodexAddress {
                         Text(session.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 3)
-                if session.offline && !session.deletableLocalHistory { Text(session.statusText).font(.caption2).foregroundStyle(.secondary) }
+                if session.offline { Text("离线").font(.caption2).foregroundStyle(.secondary) }
             }
-            .padding(.leading, session.deletableLocalHistory ? 18 : 36).padding(.trailing, 5).padding(.vertical, 5)
+            .padding(.leading, 36).padding(.trailing, 5).padding(.vertical, 5)
             .background(.primary.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).help(session.titleHelp)
@@ -1103,47 +788,23 @@ private struct ConversationHistory: View {
             NativeTranscript(messages: messages, sender: sender, sentCount: sentCount,
                              latestRequest: latestRequest, pendingChanged: { pending = $0 },
                              hasEarlier: hasEarlier, earlier: earlier, openAttachment: openAttachment)
-                .mask { ScrollEdgeMask(edge: .top) }
                 .overlay(alignment: .bottom) {
                     if pending {
-                        Button(L10n.text("查看最新消息"), systemImage: "arrow.down") { latestRequest += 1 }
+                        Button("查看最新消息", systemImage: "arrow.down") { latestRequest += 1 }
                             .buttonStyle(.bordered).padding(.bottom, overlayInset + 8)
                     }
                 }
             if messages.isEmpty && !failed {
                 Group {
-                    if waiting { ProgressView().controlSize(.small).accessibilityLabel(L10n.text("载入会话")) }
-                    else { Text(hasPeer ? L10n.text("还没有消息") : L10n.text("选择一个会话")).font(.system(size: 14)).foregroundStyle(.secondary) }
+                    if waiting { ProgressView().controlSize(.small).accessibilityLabel("载入会话") }
+                    else { Text(hasPeer ? "还没有消息" : "选择一个会话").font(.system(size: 14)).foregroundStyle(.secondary) }
                 }.padding(.top, 94)
             }
         }
     }
 }
 
-private final class TranscriptTextView: NSTextView {
-    private var resizing = false
-
-    override func setFrameSize(_ newSize: NSSize) {
-        let wasResizing = resizing
-        resizing = true
-        defer { resizing = wasResizing }
-        super.setFrameSize(newSize)
-    }
-
-    override func viewDidEndLiveResize() {
-        let wasResizing = resizing
-        resizing = true
-        defer { resizing = wasResizing }
-        super.viewDidEndLiveResize()
-    }
-
-    override func scrollToVisible(_ rect: NSRect) -> Bool {
-        // TextKit tries to reveal the insertion point after resizing even in
-        // read-only bubbles. The transcript already restored the reader's line.
-        guard !resizing else { return false }
-        return super.scrollToVisible(rect)
-    }
-}
+private final class TranscriptTextView: NSTextView {}
 
 private final class TranscriptRecord {
     let message: Message
@@ -1196,7 +857,6 @@ private final class TranscriptCell: NSTableCellView, NSTextViewDelegate {
     private let bubble = NSView()
     private var record: TranscriptRecord?
     private var inset: CGFloat = 12
-    private var displayLocale: Locale?
     private var sender = ""
 
     override var isFlipped: Bool { true }
@@ -1228,8 +888,7 @@ private final class TranscriptCell: NSTableCellView, NSTextViewDelegate {
 
     func configure(_ record: TranscriptRecord?, sender: String, inset: CGFloat) {
         let changed = self.record?.message != record?.message
-        let headerChanged = changed || self.sender != sender || displayLocale != L10n.shared.locale
-        displayLocale = L10n.shared.locale
+        let headerChanged = changed || self.sender != sender
         self.sender = sender
         self.record = record
         self.inset = inset
@@ -1238,8 +897,9 @@ private final class TranscriptCell: NSTableCellView, NSTextViewDelegate {
         if changed { text.textStorage?.setAttributedString(record.text) }
         if headerChanged {
             let message = record.message
-            header.stringValue = (message.outgoing ? L10n.text("我") : sender) + " · " +
-                Date(timeIntervalSince1970: message.at).formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.shared.locale))
+            let identity = message.outgoing ? "我 · " + message.localDisplayName : sender + " → " + message.localDisplayName
+            header.stringValue = identity + " · " +
+                Date(timeIntervalSince1970: message.at).formatted(date: .omitted, time: .shortened)
             delivery.stringValue = message.delivery
             header.alignment = message.outgoing ? .right : .left
             delivery.alignment = header.alignment
@@ -1276,18 +936,13 @@ private final class TranscriptCell: NSTableCellView, NSTextViewDelegate {
 
 private final class TranscriptScrollView: NSScrollView {
     var widthChanged: ((CGFloat) -> Void)?
-    private(set) var isTiling = false
-
     override func tile() {
-        isTiling = true
-        defer { isTiling = false }
         super.tile()
         widthChanged?(contentSize.width)
     }
 }
 
 private struct NativeTranscript: NSViewRepresentable {
-    @Environment(\.locale) private var locale
     let messages: [Message]
     let sender: String
     let sentCount: Int
@@ -1308,7 +963,6 @@ private struct NativeTranscript: NSViewRepresentable {
         private var reading = ConversationReadingWindow()
         private var latest: [Message] = []
         private var records: [TranscriptRecord] = []
-        private var locale: Locale?
         private var sender = ""
         private var width: CGFloat = 0
         private var inset: CGFloat = 12
@@ -1316,8 +970,10 @@ private struct NativeTranscript: NSViewRepresentable {
         private var sentCount: Int?
         private var latestRequest: Int?
         private var boundsObserver: NSObjectProtocol?
-        // Keep the same character across separate sidebar animations until the reader scrolls.
-        private var readingAnchor: Anchor?
+        private var scrollObserver: NSObjectProtocol?
+        private var inputMonitor: Any?
+        private var resizeAnchor: Anchor?
+        private var resizeEnd: Task<Void, Never>?
         private var pendingChanged: ((Bool) -> Void)?
         private var publishedPending = false
         private var latestHasEarlier = false
@@ -1325,7 +981,7 @@ private struct NativeTranscript: NSViewRepresentable {
         private var loadingEarlier = false
         private var earlier: ((Message) async throws -> MessagePage)?
         private var openAttachment: ((MessageAttachment) -> Void)?
-        private let earlierButton = NSButton(title: L10n.text("加载更早的消息"), target: nil, action: nil)
+        private let earlierButton = NSButton(title: "加载更早的消息", target: nil, action: nil)
         private func updateEarlierButton() {
             earlierButton.isHidden = !(reading.expanded ? pageHasEarlier : latestHasEarlier)
             earlierButton.isEnabled = !loadingEarlier
@@ -1339,14 +995,12 @@ private struct NativeTranscript: NSViewRepresentable {
                     let page = try await earlier(first)
                     guard let self else { return }
                     if self.reading.messages.first?.rowKey == first.rowKey {
-                        let anchor = self.readingAnchor ?? self.capture()
+                        let anchor = self.capture()
                         self.reading.prepend(page, before: first.rowKey)
                         self.pageHasEarlier = page.hasEarlier
                         if page.messages.isEmpty { self.latestHasEarlier = false }
                         self.applyMessages(anchor: anchor)
                     }
-                } catch is CancellationError {
-                    // The conversation changed while this page was loading.
                 } catch {
                     if let window = self?.scroll.window { _ = await NSAlert(error: error).beginSheetModal(for: window) }
                 }
@@ -1356,7 +1010,7 @@ private struct NativeTranscript: NSViewRepresentable {
         }
 
         private struct Anchor {
-            let proximity: TranscriptBottomProximity
+            var bottom: Bool
             var id: Message.RowKey?
             var character: Int?
             var screenY: CGFloat = 0
@@ -1381,7 +1035,7 @@ private struct NativeTranscript: NSViewRepresentable {
             table.backgroundColor = .clear
             table.dataSource = self
             table.delegate = self
-            table.setAccessibilityLabel(L10n.text("聊天消息"))
+            table.setAccessibilityLabel("聊天消息")
             scroll.borderType = .noBorder
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
@@ -1389,53 +1043,61 @@ private struct NativeTranscript: NSViewRepresentable {
             scroll.documentView = table
             scroll.widthChanged = { [weak self] width in self?.resize(to: width) }
             scroll.contentView.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.endResize() } }
+            inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown]) { [weak self] event in
+                if let self, event.window === self.scroll.window,
+                   self.scroll.bounds.contains(self.scroll.convert(event.locationInWindow, from: nil)) {
+                    self.endResize()
+                }
+                return event
+            }
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, !self.updating, !self.scroll.isTiling else { return }
-                    self.readingAnchor = nil
-                    if self.reading.hasPendingUpdate && self.bottomProximity == .pinned { self.showLatest() }
+                    guard let self, !self.updating else { return }
+                    if self.reading.hasPendingUpdate && self.atBottom { self.showLatest() }
                 }
             }
         }
 
+        private func endResize() {
+            resizeEnd?.cancel()
+            resizeEnd = nil
+            resizeAnchor = nil
+        }
+
         deinit {
+            resizeEnd?.cancel()
+            if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+            if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
         }
 
-        private var bottomProximity: TranscriptBottomProximity {
-            let visible = scroll.documentVisibleRect
-            return TranscriptBottomProximity(distance: table.bounds.maxY - visible.maxY, viewportHeight: visible.height)
+        private var atBottom: Bool {
+            table.bounds.maxY - scroll.documentVisibleRect.maxY <= 8
         }
 
         func update(_ value: NativeTranscript) {
             earlier = value.earlier
             openAttachment = value.openAttachment
             latestHasEarlier = value.hasEarlier
-            if reading.expanded, let first = reading.messages.first, first.rowKey == value.messages.first?.rowKey {
-                pageHasEarlier = value.hasEarlier
-            }
             defer { updateEarlierButton() }
             pendingChanged = value.pendingChanged
             let forceLatest = sentCount.map { $0 != value.sentCount } == true ||
                 latestRequest.map { $0 != value.latestRequest } == true
             sentCount = value.sentCount
             latestRequest = value.latestRequest
-            let languageChanged = locale != value.locale
-            if languageChanged {
-                locale = value.locale
-                earlierButton.title = L10n.text("加载更早的消息")
-                table.setAccessibilityLabel(L10n.text("聊天消息"))
-            }
-            let senderChanged = sender != value.sender || languageChanged
+            let senderChanged = sender != value.sender
             sender = value.sender
             latest = value.messages
             if forceLatest { showLatest(); return }
-            let anchor = readingAnchor ?? capture()
-            let pin = reading.receive(latest, proximity: anchor.proximity)
+            let anchor = capture()
+            let pin = reading.receive(latest, atBottom: atBottom)
             if records.map(\.message) != reading.messages {
-                applyMessages(anchor: pin ? Anchor(proximity: .pinned) : anchor)
+                applyMessages(anchor: pin ? Anchor(bottom: true) : anchor)
             } else if senderChanged {
                 configureVisibleCells()
             }
@@ -1455,11 +1117,12 @@ private struct NativeTranscript: NSViewRepresentable {
         private func showLatest() {
             reading.show(latest)
             updateEarlierButton()
-            applyMessages(anchor: Anchor(proximity: .pinned))
+            applyMessages(anchor: Anchor(bottom: true))
             publishPending()
         }
 
         private func applyMessages(anchor: Anchor) {
+            endResize()
             guard !updating else { return }
             updating = true
             defer { updating = false }
@@ -1483,7 +1146,13 @@ private struct NativeTranscript: NSViewRepresentable {
                let record = record(at: table.row(for: text)) {
                 selection = (record.message.rowKey, text.selectedRange())
             }
-            let anchor = readingAnchor ?? capture()
+            let anchor = resizeAnchor ?? capture()
+            resizeAnchor = anchor
+            resizeEnd?.cancel()
+            resizeEnd = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                self?.resizeAnchor = nil
+            }
             updating = true
             defer { updating = false }
             width = newWidth
@@ -1537,16 +1206,15 @@ private struct NativeTranscript: NSViewRepresentable {
         }
 
         private func capture() -> Anchor {
-            let proximity = bottomProximity
-            if records.isEmpty || proximity == .pinned { return Anchor(proximity: .pinned) }
+            if records.isEmpty || atBottom { return Anchor(bottom: true) }
             let visible = scroll.documentVisibleRect
             var row = min(records.count, max(1, table.row(at: CGPoint(x: 1, y: visible.minY + 40))))
             if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TranscriptCell,
                cell.text.convert(cell.text.bounds, to: table).maxY < visible.minY + 40 {
                 row = min(records.count, row + 1)
             }
-            guard let record = record(at: row) else { return Anchor(proximity: proximity) }
-            var anchor = Anchor(proximity: proximity, id: record.message.rowKey)
+            guard let record = record(at: row) else { return Anchor(bottom: false) }
+            var anchor = Anchor(bottom: false, id: record.message.rowKey)
             anchor.screenY = table.rect(ofRow: row).minY - visible.minY
             if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TranscriptCell,
                let layout = cell.text.layoutManager, let container = cell.text.textContainer {
@@ -1564,7 +1232,7 @@ private struct NativeTranscript: NSViewRepresentable {
 
         private func restore(_ anchor: Anchor) {
             var origin = scroll.contentView.bounds.origin
-            if anchor.proximity == .pinned {
+            if anchor.bottom {
                 origin.y = max(0, table.bounds.height - scroll.contentSize.height)
             } else if let index = records.firstIndex(where: { $0.message.rowKey == anchor.id }) {
                 let row = index + 1
@@ -1582,11 +1250,7 @@ private struct NativeTranscript: NSViewRepresentable {
                         origin.y = cell.text.convert(CGPoint(x: 0, y: lineY), to: table).y - anchor.screenY
                     }
                 }
-            } else {
-                readingAnchor = nil
-                return
-            }
-            readingAnchor = anchor
+            } else { return }
             var bounds = scroll.contentView.bounds
             bounds.origin = origin
             scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(bounds).origin)
@@ -1595,7 +1259,7 @@ private struct NativeTranscript: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { records.count + 2 }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            if row == 0 { return ScrollEdgeMask.depth + 28 }
+            if row == 0 { return 28 }
             return record(at: row)?.rowHeight ?? 70
         }
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1604,7 +1268,7 @@ private struct NativeTranscript: NSViewRepresentable {
                 header.addSubview(earlierButton)
                 earlierButton.translatesAutoresizingMaskIntoConstraints = false
                 NSLayoutConstraint.activate([earlierButton.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-                                             earlierButton.centerYAnchor.constraint(equalTo: header.bottomAnchor, constant: -14)])
+                                             earlierButton.centerYAnchor.constraint(equalTo: header.centerYAnchor)])
                 return header
             }
             let identifier = NSUserInterfaceItemIdentifier("message-cell")
@@ -1617,143 +1281,49 @@ private struct NativeTranscript: NSViewRepresentable {
     }
 }
 
-private struct ReceiveModeMenu: View {
-    let actual: ReceiveMode?
-    let available: Bool
-    let busy: Bool
-    let select: (ReceiveMode) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var glyphs: some View {
-        HStack(spacing: 5) {
-            Image(systemName: actual == .push ? "bolt.horizontal" : "arrow.down.circle")
-                .frame(width: 14)
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: actual)
-            Text(actual?.title ?? L10n.text("接收模式"))
-                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(
-                    actual.flatMap { ReceiveMode.allCases.firstIndex(of: $0) } ?? -1
-                )))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: actual)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .medium))
-        }
-        .font(.system(size: 11))
-        .frame(minHeight: 24)
-    }
-
-    var body: some View {
-        Menu {
-            if let actual {
-                Picker(L10n.text("偏好接收模式"), selection: Binding(get: { actual }, set: select)) {
-                    ForEach(ReceiveMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
-                }
-                .pickerStyle(.inline).labelsHidden()
-                .disabled(busy)
-            }
-        } label: {
-            glyphs.hidden().contentShape(Rectangle())
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(!available)
-        .overlay {
-            // The menu handles tracking and keyboard input; the label keeps its normal tint.
-            // Apply the translucent system tint once, even where animated glyphs overlap.
-            Color(nsColor: available ? .secondaryLabelColor : .disabledControlTextColor)
-                .mask { glyphs.foregroundStyle(.white) }
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
-        .padding(.bottom, 3)
-        .accessibilityLabel(L10n.text("偏好接收模式")).accessibilityValue(actual?.title ?? L10n.text("暂不可用"))
-        .help(actual == nil ? L10n.text("接入后可查看和切换接收模式") : L10n.text("切换当前本机会话的接收模式"))
-    }
-}
-
-private struct StatusActionStyle: ButtonStyle {
-    let color: NSColor
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(Color(nsColor: color))
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .contentShape(Rectangle())
-    }
-}
-
 struct StatusView: View {
     @EnvironmentObject private var setup: SetupModel
     @EnvironmentObject private var model: NetworkModel
     @State private var exitSupported = false
-    @State private var exitStatus: InterfaceMessage?
+    @State private var exitStatus: String?
     @State private var diagnostics = false
     @State private var viewportHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var refreshing = false
-    @State private var refreshResult: InterfaceMessage?
+    @State private var refreshResult: String?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 14) {
-                        Text(L10n.text("本机会话")).font(.system(size: 12))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Menu {
-                                LocalSessionChoices()
-                                if model.locals.isEmpty { Text(L10n.text("暂无已连接的本机会话")) }
-                            } label: {
-                                Text(model.own?.title ?? model.selectedLocal.nonEmpty ?? L10n.text("选择本机会话")).font(.system(size: 13, weight: .semibold))
-                            }
-                            .menuStyle(.borderlessButton).accessibilityLabel(L10n.text("选择本机会话"))
-                            Text((model.directory?.person ?? "") + "/" + model.selectedLocal).font(.system(size: 11, design: .monospaced)).lineLimit(2)
-                        }
-                    }
-                    .foregroundStyle(.primary).padding(10)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                    .layoutPriority(1)
-                    Color.clear
-                        .frame(minWidth: 48, maxWidth: .infinity)
-                        .overlay {
-                            if let restriction = model.own?.restriction {
-                                Text(restriction.title).font(.system(size: 10)).foregroundStyle(.secondary)
-                            } else if let local = model.own, let network = model.directory?.networkID,
-                                      model.senderOffline || model.reconnectingSender || model.disconnectingSender || model.tier != nil {
-                                let disconnect = model.disconnectingSender || (!model.senderOffline && !model.reconnectingSender)
-                                let title = disconnect ? (model.disconnectingSender ? L10n.text("断开中…") : L10n.text("断开"))
-                                                       : (model.reconnectingSender ? L10n.text("接入中…") : L10n.text("重新接入"))
-                                let transitionValue: Double = (model.disconnectingSender || model.reconnectingSender) ? 1 : (disconnect ? 2 : 0)
-                                Button {
-                                    Task { await model.changeSenderConnection(local, network: network, disconnect: disconnect) }
-                                } label: {
-                                    Text(title)
-                                        .font(.system(size: 11, weight: .medium)).lineLimit(1)
-                                        .contentTransition(reduceMotion ? .identity : .numericText(value: transitionValue))
-                                        .frame(minWidth: 48)
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                                        .contentShape(Rectangle())
+                HStack(spacing: 14) {
+                    Text("本机会话").font(.system(size: 12))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Menu {
+                            ForEach(model.locals) { session in
+                                Button { model.selectedLocal = session.name } label: {
+                                    Label(session.title + "\n" + session.name, systemImage: model.selectedLocal == session.name ? "checkmark" : "terminal")
                                 }
-                                .buttonStyle(StatusActionStyle(color: disconnect ? .disabledControlTextColor : .secondaryLabelColor))
-                                .disabled((disconnect && !exitSupported) || model.changingSession != nil || model.sending || model.leavingNetwork)
-                                .help(disconnect ? L10n.text("断开当前本机会话并保留聊天") : L10n.text("重新接入当前本机会话"))
-                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: title)
-                                .transition(.opacity)
                             }
+                            if model.locals.isEmpty { Text("暂无已连接的本机会话") }
+                        } label: {
+                            Text(model.own?.title ?? model.selectedLocal).font(.system(size: 13, weight: .semibold))
                         }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                if let local = model.own, !local.historyOnly, let network = model.directory?.networkID {
-                    let actual = model.tier.flatMap(ReceiveMode.init(rawValue:))
-                    ReceiveModeMenu(actual: actual, available: actual != nil && model.senderPresence == .online,
-                                    busy: model.changingSession != nil) { mode in
-                        Task { await model.changeReceiveMode(mode, local: local, network: network) }
+                        .menuStyle(.borderlessButton).accessibilityLabel("选择本机会话")
+                        Text((model.directory?.person ?? "") + "/" + model.selectedLocal).font(.system(size: 11, design: .monospaced)).lineLimit(2)
                     }
+                }
+                .foregroundStyle(.primary).padding(10)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                if let tier = model.tier {
+                    Label(tier == "push" ? "即时推送" : tier == "turn" ? "回合接收" : "手动接收", systemImage: tier == "push" ? "bolt.horizontal" : "arrow.down.circle")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 ForEach(model.directory?.machines ?? []) { device in
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack {
-                            Text(device.person + (device.isMe ? L10n.text(" · 本机") : "")).font(.system(size: 12, weight: .medium))
+                            Text(device.person + (device.isMe ? " · 本机" : "")).font(.system(size: 12, weight: .medium))
                             Spacer()
-                            Circle().fill(model.online ? (device.online ? Color.primary : Color(nsColor: .systemRed)) : Color.secondary).frame(width: 5, height: 5)
-                            Text(model.online ? device.state : L10n.text("状态未知")).font(.system(size: 11)).monospacedDigit()
+                            Circle().strokeBorder(Color.primary, lineWidth: 1).background(Circle().fill(device.online || device.isMe ? Color.primary : .clear)).frame(width: 5, height: 5)
+                            Text(device.state).font(.system(size: 11)).monospacedDigit()
                         }
                         Text(device.machine).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
@@ -1776,14 +1346,14 @@ struct StatusView: View {
                                 else { Image(systemName: "arrow.clockwise") }
                             }
                             .frame(width: 14, height: 14)
-                            Text(refreshing ? L10n.text("刷新中…") : L10n.text("刷新对话"))
+                            Text(refreshing ? "刷新中…" : "刷新对话")
                         }
                     }
                     .buttonStyle(.plain)
                     .disabled(refreshing)
-                    .help(L10n.text("刷新会话列表、当前对话消息和设备状态"))
+                    .help("刷新会话列表、当前对话消息和设备状态")
                     Spacer()
-                    Text(refreshResult?.text ?? "")
+                    Text(refreshResult ?? "")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .accessibilityAddTraits(.updatesFrequently)
@@ -1791,43 +1361,39 @@ struct StatusView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.primary)
                 CopyInvitationButton()
-                Button(L10n.text("环境配置"), systemImage: "slider.horizontal.3") { setup.presented = true }
+                Button("环境配置", systemImage: "slider.horizontal.3") { setup.presented = true }
                     .buttonStyle(.plain).font(.system(size: 12))
                 VStack(alignment: .leading, spacing: 4) {
-                    let exitAvailable = model.own != nil && (model.own?.hasRegistration == false || exitSupported) && !model.sending && !model.leavingNetwork
-                    Button(model.own?.hasRegistration == false ? L10n.text("从列表移除") : L10n.text("退出当前会话"), systemImage: "rectangle.portrait.and.arrow.right") {
+                    Button("退出当前会话", systemImage: "rectangle.portrait.and.arrow.right") {
                         guard let local = model.own else { return }
-                        exitStatus = InterfaceMessage { L10n.text("正在退出 ") + local.name + "…" }
+                        exitStatus = "正在退出 " + local.name + "…"
                         Task {
-                            do {
-                                let address = try await model.exitLocal(local)
-                                exitStatus = InterfaceMessage { (local.hasRegistration ? L10n.text("已退出 ") : L10n.text("已从列表移除 ")) + address }
-                            }
-                            catch { exitStatus = InterfaceMessage { error.localizedDescription } }
+                            do { exitStatus = "已退出 " + (try await model.exitLocal(local)) }
+                            catch { exitStatus = error.localizedDescription }
                         }
                     }
-                    .buttonStyle(StatusActionStyle(color: exitAvailable ? .labelColor : .disabledControlTextColor))
-                    .disabled(!exitAvailable || model.changingSession != nil)
+                    .buttonStyle(.plain)
+                    .disabled(!exitSupported || model.own?.historyOnly != false || model.changingSession != nil)
                     if let exitStatus {
-                        Text(exitStatus.text).font(.caption).foregroundStyle(.secondary)
+                        Text(exitStatus).font(.caption).foregroundStyle(.secondary)
                             .accessibilityAddTraits(.updatesFrequently)
                     }
                 }.font(.system(size: 12))
                 DisclosureGroup(isExpanded: $diagnostics) {
-                    if !model.doctor.text.isEmpty {
+                    if !model.doctor.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(model.doctor.text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                            if let warning = model.mirrorWarning { Text(warning.text).font(.system(size: 11)).foregroundStyle(.secondary) }
-                            Button(L10n.text("重新检查"), systemImage: "arrow.clockwise") { Task { await model.diagnose() } }
+                            Text(model.doctor).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                            if let warning = model.mirrorWarning { Text(warning).font(.system(size: 11)).foregroundStyle(.secondary) }
+                            Button("重新检查", systemImage: "arrow.clockwise") { Task { await model.diagnose() } }
                                 .disabled(model.diagnosing)
                         }.padding(.top, 8)
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(L10n.text("诊断"))
+                        Text("诊断")
                         if diagnostics && model.diagnosing {
                             ProgressView().controlSize(.mini)
-                                .accessibilityLabel(L10n.text("正在检查"))
+                                .accessibilityLabel("正在检查")
                         }
                     }
                     .frame(minHeight: 16)
@@ -1895,66 +1461,66 @@ private struct PersonalSessionsView: View {
     }
 
     private var agents: [String] {
-        Set(model.mySessions.map(\.agentGroupID)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        Set(model.mySessions.map(\.agentName)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
     private var matches: [PersonalSession] {
-        model.mySessions.filter { (selectedAgent.isEmpty || $0.agentGroupID == selectedAgent) && $0.matches(query) }
+        model.mySessions.filter { (selectedAgent.isEmpty || $0.agentName == selectedAgent) && $0.matches(query) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(L10n.text("我的会话")).font(.title2.weight(.semibold))
+                Text("我的会话").font(.title2.weight(.semibold))
                 Spacer()
-                Button(L10n.text("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 22).padding(.top, 18)
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(L10n.text("搜索本机会话或项目"), text: $query).textFieldStyle(.plain)
+                    TextField("搜索本机会话或项目", text: $query).textFieldStyle(.plain)
                 }
                 .padding(8).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                 Menu {
-                    Picker(L10n.text("工具"), selection: $selectedAgent) {
-                        Text(L10n.text("全部工具")).tag("")
-                        ForEach(agents, id: \.self) { Text(NetworkSession.agentDisplayName($0)).tag($0) }
+                    Picker("工具", selection: $selectedAgent) {
+                        Text("全部工具").tag("")
+                        ForEach(agents, id: \.self) { Text($0).tag($0) }
                     }.pickerStyle(.inline).labelsHidden()
                 } label: {
-                    Text(selectedAgent.nonEmpty.map(NetworkSession.agentDisplayName) ?? L10n.text("全部工具")).lineLimit(1)
-                }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("选择工具"))
+                    Text(selectedAgent.nonEmpty ?? "全部工具").lineLimit(1)
+                }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("选择工具")
                 Button { Task { await model.refreshMySessions() } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .disabled(model.loadingMySessions).help(L10n.text("刷新本机会话")).accessibilityLabel(L10n.text("刷新本机会话"))
+                .disabled(model.loadingMySessions).help("刷新本机会话").accessibilityLabel("刷新本机会话")
             }
             .padding(.horizontal, 22).padding(.top, 16)
 
             if let status = model.mySessionsError ?? model.mySessionsNotice {
-                Text(status.text).font(.system(size: 12)).textSelection(.enabled).padding(.horizontal, 22)
+                Text(status).font(.system(size: 12)).textSelection(.enabled).padding(.horizontal, 22)
             }
             if matches.isEmpty {
                 Group {
                     if model.loadingMySessions { ProgressView().controlSize(.small) }
-                    else { Text(query.isEmpty ? L10n.text("暂无本机会话") : L10n.text("没有找到匹配的会话")).font(.system(size: 12)).foregroundStyle(.secondary) }
+                    else { Text(query.isEmpty ? "暂无本机会话" : "没有找到匹配的会话").font(.system(size: 12)).foregroundStyle(.secondary) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
-                        let byAgent = Dictionary(grouping: matches, by: \.agentGroupID)
+                        let byAgent = Dictionary(grouping: matches, by: \.agentName)
                         ForEach(byAgent.keys.sorted(), id: \.self) { agent in
-                            heading(NetworkSession.agentDisplayName(agent), icon: "terminal", key: [agent])
+                            heading(agent, icon: "terminal", key: [agent])
                             if !collapsed.contains([agent]) {
                                 let projects = Dictionary(grouping: byAgent[agent] ?? [], by: \.displayProject)
                                 let recent = projects.mapValues { $0.first?.updated ?? .distantPast }
                                 let ordered = projects.keys.sorted {
-                                    if agent == "codex", recent[$0] != recent[$1] {
+                                    if agent == NetworkSession.agentDisplayName("codex"), recent[$0] != recent[$1] {
                                         return (recent[$0] ?? .distantPast) > (recent[$1] ?? .distantPast)
                                     }
                                     return ($0.position, $0.name, $0.id) < ($1.position, $1.name, $1.id)
                                 }
                                 ForEach(ordered, id: \.id) { project in
-                                    heading(project.displayName, icon: "folder", key: [agent, project.id])
+                                    heading(project.name, icon: "folder", key: [agent, project.id])
                                         .padding(.leading, 15)
                                     if !collapsed.contains([agent, project.id]) {
                                         let sessions = (projects[project] ?? []).sorted {
@@ -1982,25 +1548,25 @@ private struct PersonalSessionsView: View {
                 Text(session.title).font(.system(size: 13, weight: .medium)).lineLimit(1).help(session.title)
             }
             Spacer(minLength: 0)
-            Text(session.restriction?.title ?? session.connection.label).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(session.connection.label).font(.system(size: 11)).foregroundStyle(.secondary)
             if model.changingSession == session.id {
                 ProgressView().controlSize(.small).frame(width: 56)
             } else if session.canLeave {
-                Button(L10n.text("退出")) { Task { await model.leaveMySession(session) } }
+                Button("退出") { Task { await model.leaveMySession(session) } }
                     .disabled(model.changingSession != nil)
-                    .help(L10n.text("停止该会话接入 Reason Network，直到你重新加入。"))
-                    .accessibilityLabel(L10n.format("退出 %@", session.title))
+                    .help("停止该会话接入 Reason Network，直到你重新加入。")
+                    .accessibilityLabel("退出 \(session.title)")
             } else if session.canJoin {
                 Button(joinTitle(session)) {
                     Task { await model.joinMySession(session) }
                 }
                 .disabled(model.changingSession != nil)
-                .help(L10n.text("将这个会话加入当前 Reason Network"))
-                .accessibilityLabel(L10n.format("加入 %@", session.title))
+                .help("将这个会话加入当前 Reason Network")
+                .accessibilityLabel("加入 \(session.title)")
             } else if session.connection == .notJoined {
-                Text(L10n.text("在原工具打开")).font(.system(size: 11)).foregroundStyle(.secondary)
-            } else if case .online = session.connection, session.restriction == nil {
-                Text(L10n.text("需要新版后台")).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("在原工具打开").font(.system(size: 11)).foregroundStyle(.secondary)
+            } else if case .online = session.connection {
+                Text("需要新版后台").font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 6)
@@ -2008,9 +1574,9 @@ private struct PersonalSessionsView: View {
 
     private func joinTitle(_ session: PersonalSession) -> String {
         switch session.connection {
-        case .notJoined: L10n.text("加入")
-        case .paused where !session.supportsImmediateJoin: L10n.text("允许接入")
-        default: L10n.text("重新接入")
+        case .notJoined: "加入"
+        case .paused where !session.supportsImmediateJoin: "允许接入"
+        default: "重新接入"
         }
     }
 }
