@@ -3,37 +3,6 @@ import Darwin
 
 /// The standalone installer and the official Reason CLI use different engine locations.
 enum NetworkPaths {
-    static func inviteID(_ ticket: String) throws -> String {
-        var encoded = String(ticket.dropFirst(4)).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
-        guard ticket.hasPrefix("rn1-"), let bytes = Data(base64Encoded: encoded), bytes.count >= 32 else {
-            throw NetworkError("请使用完整邀请链接，以便找到这个 Network 之前的聊天记录。")
-        }
-        return bytes.prefix(16).map { String(format: "%02x", $0) }.joined()
-    }
-
-
-    static func socket(in directory: URL) -> URL {
-        let path = directory.appendingPathComponent("network.sock")
-        guard path.path.utf8.count >= 100 else { return path }
-        let hash = path.path.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
-        return URL(fileURLWithPath: String(format: "/tmp/reason-network-%u/%016llx.sock", getuid(), hash))
-    }
-
-    static func workspaceExecutable(home: URL) -> URL? {
-        let file = home.appendingPathComponent("Library/LaunchAgents/com.reasonmachines.network.plist")
-        guard let data = try? Data(contentsOf: file),
-              let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let path = (job["ProgramArguments"] as? [String])?.first,
-              FileManager.default.isExecutableFile(atPath: path) else { return nil }
-        return URL(fileURLWithPath: path)
-    }
-
-    static func workspaceEnvironment(_ root: URL) -> [String: String] {
-        ["REASON_NETWORK_HOME": root.path, "REASON_NETWORK_NO_SERVICE": "1", "REASON_NETWORK_NO_TRAY": "1",
-         "REASON_NETWORK_LOCAL_PARTICIPATION": "1"]
-    }
-
     static func executable(home: URL) -> URL? {
         [".local/bin/reason-network", ".reason/bin/reason-network"].map(home.appendingPathComponent)
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -53,15 +22,14 @@ enum NetworkPaths {
 
 struct SetupSnapshot: Equatable {
     var installed = false
-    var needsBackendUpdate = false
     var participation = false
     var background = false
-    var wiredAgents: [String] = []
-    var wired: Bool { !wiredAgents.isEmpty }
+    var codex = false
+    var wired = false
     var joined = false
     var sessions = 0
     var team: String?
-    var issue: InterfaceMessage?
+    var issue: String?
     var ready: Bool { installed && background && participation && wired && joined }
 }
 
@@ -92,7 +60,7 @@ enum SetupInput {
     }
     static func redacted(_ value: String) -> String {
         String(value.replacingOccurrences(of: #"(?:https://reasonmachines\.com/network/join/?)?#?rn1-[A-Za-z0-9_-]+"#,
-                                         with: L10n.text("[邀请已隐藏]"), options: .regularExpression).prefix(2400))
+                                         with: "[邀请已隐藏]", options: .regularExpression).prefix(2400))
     }
 }
 
@@ -100,15 +68,15 @@ enum SetupInput {
 struct SetupCommand {
     let output: String
     let status: Int32
-    static func run(_ executable: URL, _ arguments: [String], home: URL, timeout: TimeInterval = 30, environment: [String: String] = [:]) async throws -> SetupCommand {
+    static func run(_ executable: URL, _ arguments: [String], home: URL, timeout: TimeInterval = 30) async throws -> SetupCommand {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try execute(executable, arguments, home: home, timeout: timeout, environment: environment) })
+                continuation.resume(with: Result { try execute(executable, arguments, home: home, timeout: timeout) })
             }
         }
     }
 
-    private static func execute(_ executable: URL, _ arguments: [String], home: URL, timeout: TimeInterval, environment: [String: String]) throws -> SetupCommand {
+    private static func execute(_ executable: URL, _ arguments: [String], home: URL, timeout: TimeInterval) throws -> SetupCommand {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("reason-setup-" + UUID().uuidString)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -119,7 +87,7 @@ struct SetupCommand {
         defer { try? handle.close() }
         let process = Process()
         process.executableURL = executable; process.arguments = arguments
-        process.environment = NetworkPaths.environment(home: home).merging(environment) { _, override in override }
+        process.environment = NetworkPaths.environment(home: home)
         process.currentDirectoryURL = home
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = handle; process.standardError = handle
@@ -148,22 +116,6 @@ struct SetupCommand {
     }
 }
 
-/// All workspaces in this app share the same dsh profile files.
-actor DshWakeSetup {
-    static let shared = DshWakeSetup()
-    private var pending: [URL: Task<Void, Error>] = [:]
-
-    func configure(home: URL, helper: URL, backend: URL) async throws {
-        if let task = pending[home] { return try await task.value }
-        let task = Task {
-            _ = try await SetupCommand.run(helper, ["setup-native-wake", "--backend", backend.path], home: home).checked()
-        }
-        pending[home] = task
-        defer { pending[home] = nil }
-        try await task.value
-    }
-}
-
 protocol SetupServicing: Sendable {
     func inspect() async -> SetupSnapshot
     func install() async throws
@@ -175,41 +127,30 @@ actor SetupService: SetupServicing {
     static let engineVersion = "0.12.17"
     private let home: URL
     private let installer: ParticipationInstaller
-    private let setupHelper: URL
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, installer: ParticipationInstaller? = nil, setupHelper: URL? = nil) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, installer: ParticipationInstaller? = nil) {
         self.home = home
-        let installer = installer ?? ParticipationInstaller(home: home)
-        self.installer = installer
-        self.setupHelper = setupHelper ?? installer.binary
+        self.installer = installer ?? ParticipationInstaller(home: home)
     }
 
     func inspect() async -> SetupSnapshot {
         let fm = FileManager.default
         var result = SetupSnapshot()
+        result.codex = fm.fileExists(atPath: home.appendingPathComponent(".codex").path) ||
+            fm.fileExists(atPath: "/Applications/Codex.app") || fm.fileExists(atPath: home.appendingPathComponent("Applications/Codex.app").path)
+        let config = (try? String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8)) ?? ""
+        result.wired = config.contains("mcp_servers.reason-network") && config.contains("reason-network")
         result.background = fm.fileExists(atPath: home.appendingPathComponent("Library/LaunchAgents/com.reasonmachines.network.plist").path)
         guard let executable = NetworkPaths.executable(home: home) else { return result }
         result.installed = true
-        do {
-            let candidates = [executable, NetworkPaths.workspaceExecutable(home: home)].compactMap { $0?.path }
-            let report = try await SetupCommand.run(installer.binary, ["app-integrations"] + candidates, home: home).checked()
-            result.wiredAgents = try JSONDecoder().decode([String].self, from: Data(report.utf8))
-        } catch { result.issue = InterfaceMessage { SetupInput.redacted(error.localizedDescription) } }
         do {
             let output = try await SetupCommand.run(executable, ["who", "--json"], home: home, timeout: 18).checked()
             let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
             let directory = try decoder.decode(Directory.self, from: Data(output.utf8))
             result.joined = directory.team?.isEmpty == false
             result.team = directory.team
-            result.sessions = directory.sessions.filter { $0.person == directory.person && $0.machine == directory.machine && LocalSession.supportedAgents.contains($0.agent ?? "") && $0.tier != "none" }.count
-        } catch { result.issue = InterfaceMessage { SetupInput.redacted(error.localizedDescription) } }
-        if installer.configured {
-            result.needsBackendUpdate = installer.needsPathMigration
-            result.participation = installer.probe(home)
-            if !result.participation && ParticipationInstaller.capabilities(at: home) != nil {
-                result.participation = true
-                result.needsBackendUpdate = true
-            }
-        }
+            result.sessions = directory.sessions.filter { $0.person == directory.person && $0.agent == "codex" && $0.tier != "none" }.count
+        } catch { result.issue = SetupInput.redacted(error.localizedDescription) }
+        result.participation = installer.configured && installer.probe(home)
         return result
     }
 
@@ -231,19 +172,12 @@ actor SetupService: SetupServicing {
     func configure() async throws {
         guard let executable = NetworkPaths.executable(home: home) else { throw NetworkError("请先安装内置后台。") }
         try await installer.validate(cli: executable)
-        let arguments = ["setup-app-agents", "--cli", executable.path] + (installer.configured ? ["--no-service"] : [])
-        _ = try await SetupCommand.run(setupHelper, arguments, home: home, timeout: 90).checked()
+        let arguments = installer.configured ? ["setup", "--no-service"] : ["setup"]
+        _ = try await SetupCommand.run(executable, arguments, home: home, timeout: 90).checked()
         try await installer.activate()
-        if let backend = NetworkPaths.workspaceExecutable(home: home) {
-            _ = try await SetupCommand.run(installer.binary, ["setup-agent-join", "--backend", backend.path], home: home).checked()
-            try await DshWakeSetup.shared.configure(home: home, helper: installer.binary, backend: backend)
-        }
         let result = await inspect()
-        guard result.background && result.participation && !result.needsBackendUpdate else { throw NetworkError("后台服务未安装成功，请展开详情或重试配置。") }
-        guard result.wired else {
-            if let issue = result.issue { throw NetworkError(localizing: { issue.text }) }
-            throw NetworkError("尚无已接入的工具。请先安装并打开一种支持的工具，再点击「配置后台与会话」。")
-        }
+        guard result.background && result.participation else { throw NetworkError("后台服务未安装成功，请展开详情或重试配置。") }
+        if result.codex && !result.wired { throw NetworkError("Codex 接入未完成，请检查配置文件权限后重试。") }
     }
     func join(invitation: String, name: String) async throws {
         let ticket = try SetupInput.invitation(invitation), person = try SetupInput.name(name)

@@ -55,7 +55,7 @@ esac
         let installer = ParticipationInstaller(home: home, binary: embedded, launchctl: launchctl, probe: {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("running").path)
         })
-        let service = SetupService(home: home, installer: installer, setupHelper: home.appendingPathComponent(".local/bin/reason-network"))
+        let service = SetupService(home: home, installer: installer)
         let empty = await service.inspect()
         try expect(!empty.installed && !empty.joined, "missing dependencies detected without creating configuration")
         try expect(!fm.fileExists(atPath: home.appendingPathComponent(".reason").path), "inspection of empty machine writes no state")
@@ -73,10 +73,10 @@ cmd=sys.argv[1]
 if cmd=='--version': print('reason-network 0.12.17')
 elif cmd=='who':
  print(json.dumps({'team':'Fixture' if (h/'joined').exists() else None,'person':'fixture','machine':'test','sessions':[],'machines':[]}))
-elif cmd=='setup-app-agents':
- assert sys.argv[2:4] == ['--cli', sys.argv[0]]
+elif cmd=='setup':
  (h/'setup-args.json').write_text(json.dumps(sys.argv[2:]))
- (h/'.dsh').mkdir(exist_ok=True)
+ (h/'.codex').mkdir(exist_ok=True)
+ (h/'.codex/config.toml').write_text('[mcp_servers.reason-network]\ncommand="reason-network"')
  folder=h/'Library/LaunchAgents';folder.mkdir(parents=True,exist_ok=True)
  if '--no-service' not in sys.argv:
   (folder/'com.reasonmachines.network.plist').write_bytes(plistlib.dumps({'Label':'com.reasonmachines.network','ProgramArguments':[sys.argv[0],'daemon','--service'],'KeepAlive':True}))
@@ -100,45 +100,15 @@ else:
         try await service.configure()
         let configured = await service.inspect()
         try expect(configured.installed && configured.background && configured.wired && !configured.joined, "verified configuration remains distinct from membership")
-        try expect(configured.wiredAgents == ["dsh"] && !fm.fileExists(atPath: home.appendingPathComponent(".codex").path), "dsh alone passes first-run setup")
-        // A Codex config which merely mentions the server must not count.
-        let codex = home.appendingPathComponent(".codex")
-        try fm.createDirectory(at: codex, withIntermediateDirectories: true)
-        let config = codex.appendingPathComponent("config.toml")
-        try "# [mcp_servers.reason-network]".write(to: config, atomically: true, encoding: .utf8)
-        let commented = await service.inspect()
-        try expect(commented.wiredAgents == ["dsh"], "commented-out servers do not satisfy setup")
-        let quotedPath = String(decoding: try JSONEncoder().encode(executable.path), as: UTF8.self)
-            .replacingOccurrences(of: "\\/", with: "/")
-        try ("[mcp_servers.reason-network]\ncommand = " + quotedPath + "\nargs = [\"mcp\"]\n")
-            .write(to: config, atomically: true, encoding: .utf8)
-        let hook = ["hooks": ["SessionStart": [["hooks": [["command": executable.path + " hook codex session-start"]]]]]]
-        try JSONSerialization.data(withJSONObject: hook, options: [.withoutEscapingSlashes])
-            .write(to: codex.appendingPathComponent("hooks.json"))
-        let multiple = await service.inspect()
-        try expect(multiple.wiredAgents == ["codex", "dsh"], "configured Codex and dsh are both recognized")
-        try fm.removeItem(at: codex)
         let plist = home.appendingPathComponent("Library/LaunchAgents/com.reasonmachines.network.plist")
         let data = try Data(contentsOf: plist)
-        guard let installed = NetworkPaths.workspaceExecutable(home: home) else { throw NetworkError("Missing installed backend") }
-        try expect(installed.lastPathComponent == "reason-network" && installed.deletingLastPathComponent().lastPathComponent.count == 16, "stable daemon filename inside its build directory")
-        let legacy = installed.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("reason-network-" + installed.deletingLastPathComponent().lastPathComponent)
-        try fm.copyItem(at: installed, to: legacy)
-        var oldJob = try PropertyListSerialization.propertyList(from: data, format: nil) as! [String: Any]
-        oldJob["ProgramArguments"] = [legacy.path, "daemon", "--service"]
-        try PropertyListSerialization.data(fromPropertyList: oldJob, format: .xml, options: 0).write(to: plist)
-        let legacyState = await service.inspect()
-        try expect(legacyState.needsBackendUpdate && legacyState.participation, "healthy legacy install offers name migration")
-        try await installer.activate()
-        try expect(try Data(contentsOf: plist) == data && fm.fileExists(atPath: legacy.path), "name migration keeps rollback binary")
         let log = home.appendingPathComponent("control.log")
         let before = try Data(contentsOf: log)
         try expect(configured.participation && installer.configured, "compatible background installed and probed")
         try await service.configure()
         try expect(try Data(contentsOf: log) == before, "repair does not restart healthy daemon")
         let setupArguments = try JSONDecoder().decode([String].self, from: Data(contentsOf: home.appendingPathComponent("setup-args.json")))
-        try expect(setupArguments == ["--cli", executable.path, "--no-service"] && (try Data(contentsOf: plist)) == data, "repair retains participation daemon")
+        try expect(setupArguments == ["--no-service"] && (try Data(contentsOf: plist)) == data, "repair retains participation daemon")
         try await service.join(invitation: token, name: "fixture")
         let ready = await service.inspect()
         try expect(ready.ready, "complete configuration ready")
@@ -162,7 +132,7 @@ actor SimulatedSetup: SetupServicing {
     var state = SetupSnapshot()
     func inspect() -> SetupSnapshot { state }
     func install() { state.installed = true }
-    func configure() { state.participation = true; state.background = true; state.wiredAgents = ["dsh"] }
+    func configure() { state.participation = true; state.background = true; state.wired = true; state.codex = true }
     func join(invitation: String, name: String) throws {
         state.joined = true; state.team = "Fixture"
         throw NetworkError("response timed out")
