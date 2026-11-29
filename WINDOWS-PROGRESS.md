@@ -1,8 +1,9 @@
 # Windows 迁移 · 进度交接（compact 用）
 
-更新时间：2026-11-28
+更新时间：2026-11-29
 分支：`windows-first-milestone`（已推送）
 PR：#1 → `windows` https://github.com/Kwkh/Reason_Network_UI/pull/1
+已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）；`main` 未动。
 配套文档：`WINDOWS-PR.md`（PR 描述副本）、`WINDOWS-NEXT.md`（路线图与坑位）。
 这三份 `WINDOWS-*.md` 随分支提交，作为阶段交接记录。
 
@@ -28,6 +29,8 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
 - `1edd659` M10 网络管理与会话管理
 - `eff3740` M11 自动发现 Codex CLI
 - `ba1e5f6` M12 已解散 Network 归档
+- `5177e44` 文档：Windows 第二阶段交接记录（M1–M12）
+- `e6ade68` 合并 Windows 第二阶段到 `windows`（PR #1）
 
 ## 一眼状态
 
@@ -35,6 +38,8 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
 - 第二阶段 M1–M12 功能都已实现、本机验证并推送。
 - M1–M12 及修复/文档提交的 push/PR CI 全部三 job 通过（`ba1e5f6` 的 push/PR
   两个 run 于 2026-11-29 确认 success）。
+- PR #1 已合并到 `windows`（`e6ade68`）；GitHub 已把 PR 标记为 merged。
+  `windows` 相对 `main` 领先 37、落后 4；`main` 未动。
 - M5–M9 的 push/PR CI 全部三 job 成功（含 `995f374`、`1cff041`）。
 - `022052a` 曾有一次 `windows-release.yml` 校验失败（step 级 `if` 用了 `secrets`），
   已在 `7528979` 修复；该旧 run 仍显示红色，不代表当前代码。
@@ -334,7 +339,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## 未完成与建议下一步
 
-1. 等 M12（`ba1e5f6`）的 CI 结果；若失败先看 job/step，再本地复现。
+1. M1–M12 的 CI 已全绿；后续文档提交以最新 run 为准，失败先看 job/step 再本地复现。
 2. 正式发布前更换更新密钥与代码签名证书（Secrets + `plugins.updater.pubkey`），
    并在真实安装环境验证一次“下载安装 → 重启 → 版本更新”。
 3. 真实 Codex 联调：`Tests/codex-e2e.ps1` 已就绪（隔离 CODEX_HOME、复制 auth.json、
@@ -345,5 +350,6 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
    的中文错误提示。
 5. 干净 Win10/11 虚拟机安装、卸载、升级与杀软误报检查。
 6. macOS ↔ Windows 双机真实收发验收（附件、回复、通知、工作区）。
-7. PR #1 描述仍是短文本，可把 `WINDOWS-PR.md` 补进去（token 无 PR 写权限，
-   需手动粘贴）。
+7. PR #1 已合并到 `windows`（`e6ade68`），描述副本保留在 `WINDOWS-PR.md`。
+8. 若要继续合并到 `main`：`windows` 相对 `main` 领先 37、落后 4，需先处理 `main`
+   独有的 4 个提交（README/首页与 macOS 会话在线状态改动），再决定合并或变基。
