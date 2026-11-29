@@ -1,12 +1,13 @@
 # Windows 第二阶段路线图（compact 交接）
 
-更新时间：2026-11-28
-基线分支：`windows-first-milestone`（最新提交 `ba1e5f6`，M1–M12 已推送）
+更新时间：2026-11-29
+基线分支：`windows-first-milestone`（最新提交 `5177e44`，M1–M12 已推送）
 PR：#1 https://github.com/Kwkh/Reason_Network_UI/pull/1（base `windows`）
+已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）；`main` 未动。
 配套文档：
 
 - `WINDOWS-PROGRESS.md`：第一阶段完成情况、本机验证命令、当前环境。
-- `WINDOWS-PR.md`：PR 描述副本（PR 当前描述很短，可整段粘贴）。
+- `WINDOWS-PR.md`：PR 描述副本（PR #1 已合并）。
 - 本文件：下一阶段功能拆解。
 
 > 本文件与 `WINDOWS-PROGRESS.md`、`WINDOWS-PR.md` 已随分支提交，作为阶段交接记录。
@@ -24,7 +25,7 @@ PR：#1 https://github.com/Kwkh/Reason_Network_UI/pull/1（base `windows`）
   - UI Automation + `PrintWindow` 实测空状态、概览、建网对话框、消息气泡、复制邀请。
 - CI：M1–M11 及修复/文档提交的 push/PR 均三 job 通过（`eff3740` 的 push/PR 两个
   run 于 2026-11-29 确认 success）；M12（`ba1e5f6`）的 push/PR 两个 run 也已确认
-  success。
+  success；PR #1 已合并到 `windows`（`e6ade68`）。
 - 未提交的本地文件：`WINDOWS-PROGRESS.md`、`WINDOWS-PR.md`、本文件。
 - M1–M6 全部落地，M7 工作区删除、M8 自动更新/签名脚手架、M9 会话接入 Network、
   M10 网络管理与会话管理、M11 Codex CLI 自动发现、M12 已解散 Network 归档补充

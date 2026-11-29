@@ -2,7 +2,9 @@
 
 Tauri v2 + React + TypeScript 的 Windows 桌面客户端。支持切换 Network、选择本机会话、
 查看对话、收发消息、按原消息回复、加入/新建 Network、UTF-8 文本附件的发送/预览/另存、
-每会话草稿和新的来信桌面通知，以及独立工作区的创建/加入与本机会话的暂停/恢复。
+每会话草稿和新的来信桌面通知、独立工作区的创建/加入/删除与本机会话的暂停/恢复，
+以及 Network 管理（邀请码、退出、解散、移除设备）、Codex 接收模式、已解散 Network
+的只读归档、自动更新和 Codex CLI 自动发现。
 
 ## 界面
 
@@ -51,8 +53,9 @@ Debug 构建也不弹控制台窗口；需要在终端看 Rust 输出时，临�
 后台查找顺序：
 
 1. `REASON_NETWORK_BIN`
-2. 仓库根的 `Engine\Bin\reason-network-backend.exe`
-3. `PATH` 里的 `reason-network.exe`
+2. 安装包内置的 `backend\reason-network-backend.exe`（仅 release/安装包）
+3. 仓库根的 `Engine\Bin\reason-network-backend.exe`
+4. `PATH` 里的 `reason-network.exe`
 
 首次使用前，先给检测到的工具写入 MCP/hooks，并打开 Codex 原对话让会话登记：
 
@@ -173,7 +176,7 @@ npm run tauri:build
   `daemon.lock` 一致。工作区目录里的 `workspace-id` 记录团队 id，用于菜单和 `home_for` 定位。
 - 界面轮询 3 秒；消息按「本机会话 + 对方会话」隔离，默认显示最近 200 条。
 
-## 第一阶段限制
+## 已知限制
 
 - 附件仅支持 UTF-8 文本：单个不超过 256 KiB、每条合计 512 KiB、最多 10 个；不做
   二进制文件传输。发件记录只保留文件名，只有收到的附件可以预览/另存。

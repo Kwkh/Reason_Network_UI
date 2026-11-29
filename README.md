@@ -1,9 +1,14 @@
-# Reason Network · macOS
+# Reason Network
 
-本分支用于 Windows 开发。[查看 Windows 开发与联调说明](WINDOWS.md)。Windows 客户端在
+## Windows 客户端（本分支）
+
+本分支用于 Windows 适配。Windows 客户端在
 [`Windows/`](Windows/README.md)（Tauri v2 + React + TypeScript），后台由
-[`Engine/build-windows.ps1`](Engine/build-windows.ps1) 从固定上游提交重建。下方保留
-macOS v1.2.4 的项目说明，供移植时参考。
+[`Engine/build-windows.ps1`](Engine/build-windows.ps1) 从固定上游提交重建。
+构建、功能、验证和已知限制见 [WINDOWS.md](WINDOWS.md)；进度交接、路线图和坑位见
+[WINDOWS-PROGRESS.md](WINDOWS-PROGRESS.md) 与 [WINDOWS-NEXT.md](WINDOWS-NEXT.md)。
+
+## macOS v1.2.4（原始说明）
 
 SwiftUI 原生消息控制台。界面不使用 WebView，不启动浏览器、HTTP 服务或 Python。系统要求 macOS 14+，工程使用 Xcode 26.5 验证。
 
