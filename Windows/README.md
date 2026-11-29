@@ -174,7 +174,7 @@ npm run tauri:build
 - 暂停/恢复和 `enable_workspaces` 没有 CLI 子命令，客户端直接连引擎命名管道
   `\\.\pipe\reason-network-<FNV-1a(home)>`：发送一行 JSON，并校验管道对端 PID 与
   `daemon.lock` 一致。工作区目录里的 `workspace-id` 记录团队 id，用于菜单和 `home_for` 定位。
-- 界面轮询 3 秒；消息按「本机会话 + 对方会话」隔离，默认显示最近 200 条。
+- 界面轮询 3 秒；消息按「本机会话 + 对方会话」隔离，读取该会话的全部历史。
 
 ## 已知限制
 
