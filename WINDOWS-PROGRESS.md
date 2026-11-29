@@ -5,8 +5,12 @@
 PR：#1 → `windows` https://github.com/Kwkh/Reason_Network_UI/pull/1
 已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）。随后把 `main` 合进
 `windows` 并把 `main` 快进到 `5f88adf`：`main`、`windows`、`windows-first-milestone`
-现在指向同一提交；macOS Sources/工程/Tests 采用 `main` 1.3.9 版本，Windows 客户端
-与文档保留。
+指向同一提交；macOS Sources/工程/Tests 采用 `main` 1.3.9 版本，Windows 客户端
+与文档保留。随后 `e38c36a` 又把 macOS 区域严格重置到 `7a82124`（Ken 的 main
+末次提交）：`Sources`、`Resources`、`Tools`、Xcode 工程和 macOS 测试与该提交完全
+一致，删除了 Windows 线额外带进的 `AppLanguage.swift`、`NetworkWorkspaces.swift`、
+本地化、许可证和 workspace 测试；Windows 客户端、Windows 测试脚本、文档和
+CHANGELOG 的 Windows 段落保留。macOS 工程未在本机构建验证。
 配套文档：`WINDOWS-PR.md`（PR 描述副本）、`WINDOWS-NEXT.md`（路线图与坑位）。
 这三份 `WINDOWS-*.md` 随分支提交，作为阶段交接记录。
 
@@ -35,6 +39,7 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
 - `5177e44` 文档：Windows 第二阶段交接记录（M1–M12）
 - `e6ade68` 合并 Windows 第二阶段到 `windows`（PR #1）
 - `5f88adf` 合并 `main` 到 `windows` 并把 `main` 快进（三支对齐）
+- `e38c36a` 修正 macOS 部分为 Ken 的 `7a82124` 版本
 
 ## 一眼状态
 
@@ -44,7 +49,8 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
   两个 run 于 2026-11-29 确认 success）。
 - PR #1 已合并到 `windows`（`e6ade68`）；GitHub 已把 PR 标记为 merged。
 - 2026-11-29 已做进度对齐：`main` 合进 `windows`（macOS 取 main 版本），再把
-  `main` 与 `windows-first-milestone` 快进到 `5f88adf`；三支现在同一提交。
+  `main` 与 `windows-first-milestone` 快进到 `5f88adf`；随后 `e38c36a` 把 macOS
+  区域严格重置为 `7a82124`（Ken 版本），删除 Windows 线的额外 macOS 文件。
 - `release/macos`（1.2.10）和 `codex/reason-network-chat-1.2` 仍是独立开发线，
   各有 6 个独有提交，未合并。
 - M5–M9 的 push/PR CI 全部三 job 成功（含 `995f374`、`1cff041`）。
