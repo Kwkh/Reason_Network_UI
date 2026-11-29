@@ -1,6 +1,8 @@
 ## 概述
 
-> 状态：2026-11-29 已合并到 `windows`（merge commit `e6ade68`），`main` 未动。
+> 状态：2026-11-29 已合并到 `windows`（merge commit `e6ade68`）；随后把 `main`
+> 合进 `windows` 并快进，`main`、`windows`、`windows-first-milestone` 三支对齐到
+> `5f88adf`（macOS 代码采用 main 1.3.9 版本）。
 
 按 Phase 1 handoff 完成 Windows x64 适配：从上游 `v0.12.17`（`5872711`）用既有补丁顺序构建后台，启用 Windows 命名管道与多工作区分发，并新增 Tauri v2 + React + TypeScript 客户端。界面按 `Sources/ContentView.swift` 的 SwiftUI 设计实现。
 

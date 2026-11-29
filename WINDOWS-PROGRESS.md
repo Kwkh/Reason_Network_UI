@@ -3,7 +3,10 @@
 更新时间：2026-11-29
 分支：`windows-first-milestone`（已推送）
 PR：#1 → `windows` https://github.com/Kwkh/Reason_Network_UI/pull/1
-已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）；`main` 未动。
+已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）。随后把 `main` 合进
+`windows` 并把 `main` 快进到 `5f88adf`：`main`、`windows`、`windows-first-milestone`
+现在指向同一提交；macOS Sources/工程/Tests 采用 `main` 1.3.9 版本，Windows 客户端
+与文档保留。
 配套文档：`WINDOWS-PR.md`（PR 描述副本）、`WINDOWS-NEXT.md`（路线图与坑位）。
 这三份 `WINDOWS-*.md` 随分支提交，作为阶段交接记录。
 
@@ -31,6 +34,7 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
 - `ba1e5f6` M12 已解散 Network 归档
 - `5177e44` 文档：Windows 第二阶段交接记录（M1–M12）
 - `e6ade68` 合并 Windows 第二阶段到 `windows`（PR #1）
+- `5f88adf` 合并 `main` 到 `windows` 并把 `main` 快进（三支对齐）
 
 ## 一眼状态
 
@@ -39,7 +43,10 @@ compact 后先读本文件的「一眼状态」「未完成与建议下一步」
 - M1–M12 及修复/文档提交的 push/PR CI 全部三 job 通过（`ba1e5f6` 的 push/PR
   两个 run 于 2026-11-29 确认 success）。
 - PR #1 已合并到 `windows`（`e6ade68`）；GitHub 已把 PR 标记为 merged。
-  `windows` 相对 `main` 领先 37、落后 4；`main` 未动。
+- 2026-11-29 已做进度对齐：`main` 合进 `windows`（macOS 取 main 版本），再把
+  `main` 与 `windows-first-milestone` 快进到 `5f88adf`；三支现在同一提交。
+- `release/macos`（1.2.10）和 `codex/reason-network-chat-1.2` 仍是独立开发线，
+  各有 6 个独有提交，未合并。
 - M5–M9 的 push/PR CI 全部三 job 成功（含 `995f374`、`1cff041`）。
 - `022052a` 曾有一次 `windows-release.yml` 校验失败（step 级 `if` 用了 `secrets`），
   已在 `7528979` 修复；该旧 run 仍显示红色，不代表当前代码。
@@ -351,5 +358,6 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 5. 干净 Win10/11 虚拟机安装、卸载、升级与杀软误报检查。
 6. macOS ↔ Windows 双机真实收发验收（附件、回复、通知、工作区）。
 7. PR #1 已合并到 `windows`（`e6ade68`），描述副本保留在 `WINDOWS-PR.md`。
-8. 若要继续合并到 `main`：`windows` 相对 `main` 领先 37、落后 4，需先处理 `main`
-   独有的 4 个提交（README/首页与 macOS 会话在线状态改动），再决定合并或变基。
+8. `main` 已对齐到 `5f88adf`；如需再把 `release/macos`（6 个提交）或
+   `codex/reason-network-chat-1.2`（6 个提交）并入同一基线，需要另行决定 macOS
+   代码以谁为准（与 `release/macos` 合并预演只冲突 `CHANGELOG.md`）。

@@ -1,9 +1,10 @@
 # Windows 第二阶段路线图（compact 交接）
 
 更新时间：2026-11-29
-基线分支：`windows-first-milestone`（最新提交 `5177e44`，M1–M12 已推送）
+基线分支：`windows-first-milestone`（与 `windows`、`main` 同为 `5f88adf`，M1–M12 已推送）
 PR：#1 https://github.com/Kwkh/Reason_Network_UI/pull/1（base `windows`）
-已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）；`main` 未动。
+已于 2026-11-29 合并到 `windows`（merge commit `e6ade68`）；随后 `main` 合入
+`windows` 并快进，三支对齐到 `5f88adf`（macOS 取 main 1.3.9 版本）。
 配套文档：
 
 - `WINDOWS-PROGRESS.md`：第一阶段完成情况、本机验证命令、当前环境。
