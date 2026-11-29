@@ -14,6 +14,33 @@ pub struct NetworkSummary {
     pub primary: bool,
 }
 
+/// 已解散 Network 的本机归档。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveSummary {
+    /// 团队 id（`dissolved:<id>` 的后半段）。
+    pub id: String,
+    pub name: String,
+    /// None 表示主工作区；Some 是 `~/.reason/workspaces` 下的目录名。
+    pub home: Option<String>,
+    /// 展示用位置（主工作区 / 工作区 <目录名>）。
+    pub location: String,
+}
+
+/// 归档中的只读消息；发送方和接收方保留数据库里的原始地址。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveMessage {
+    pub id: String,
+    pub at: i64,
+    pub sender: String,
+    pub recipient: String,
+    pub body: String,
+    /// true 表示来自 `workspace_sent`（本机发出）。
+    pub outgoing: bool,
+    pub attachments: Vec<Attachment>,
+}
+
 /// 把本机会话接入某个 Network 后，daemon 返回的地址信息。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

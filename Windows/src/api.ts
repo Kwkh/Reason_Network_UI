@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ArchiveMessage,
+  ArchiveSummary,
   AttachmentDraft,
   BackendInfo,
   JoinResult,
@@ -13,6 +15,17 @@ import type {
 
 export function listNetworks(): Promise<NetworkSummary[]> {
   return invoke<NetworkSummary[]>("list_networks");
+}
+
+export function listArchives(): Promise<ArchiveSummary[]> {
+  return invoke<ArchiveSummary[]>("list_archives");
+}
+
+export function archiveMessages(
+  home: string | null,
+  networkId: string,
+): Promise<ArchiveMessage[]> {
+  return invoke<ArchiveMessage[]>("archive_messages", { home, networkId });
 }
 
 export function loadSnapshot(

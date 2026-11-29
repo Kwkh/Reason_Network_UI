@@ -1,8 +1,19 @@
 import { useEffect, useState } from "react";
-import type { LocalSession, Member, NetworkSummary, ReceiveMode, Snapshot } from "../types";
+import { listArchives } from "../api";
+import type {
+  ArchiveSummary,
+  LocalSession,
+  Member,
+  NetworkSummary,
+  ReceiveMode,
+  Snapshot,
+} from "../types";
 import { receiveModeLabel } from "../lib/format";
+import { archiveKey, readHiddenArchives } from "../lib/archives";
+import ArchiveDialog from "./ArchiveDialog";
 import {
   CheckIcon,
+  ClockIcon,
   CopyIcon,
   FolderIcon,
   GearIcon,
@@ -75,10 +86,27 @@ export default function OverviewDialog({
   const [adminConfirm, setAdminConfirm] = useState<"leave" | "dissolve" | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [modeKey, setModeKey] = useState<string | null>(null);
+  const [archives, setArchives] = useState<ArchiveSummary[]>([]);
+  const [hidden, setHidden] = useState<Set<string>>(() => readHiddenArchives());
+  const [archive, setArchive] = useState<ArchiveSummary | null>(null);
+
+  // Network 切换或解散后重新读取归档；失败时保持上次结果，不打断概览。
+  useEffect(() => {
+    let alive = true;
+    listArchives()
+      .then((items) => {
+        if (alive) setArchives(items);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [snapshot?.networkId]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (archive) return; // 归档对话框自己处理 Escape。
         if (adminConfirm) setAdminConfirm(null);
         else if (confirmRemove) setConfirmRemove(null);
         else if (modeKey) setModeKey(null);
@@ -89,7 +117,7 @@ export default function OverviewDialog({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [onClose, adminConfirm, confirmRemove, modeKey, joiningKey, confirmId]);
+  }, [onClose, adminConfirm, confirmRemove, modeKey, joiningKey, confirmId, archive]);
 
   const confirmDelete = async (item: NetworkSummary) => {
     setRemoving(item.id);
@@ -201,10 +229,41 @@ export default function OverviewDialog({
       </div>
     ) : null;
 
+  // 已解散 Network 的只读记录；列表不依赖当前是否入网。
+  const visibleArchives = archives.filter((item) => !hidden.has(archiveKey(item)));
+  const archiveSection =
+    visibleArchives.length > 0 ? (
+      <div className="overview-devices">
+        <h2>已解散 Network 的记录</h2>
+        <p className="overview-help">
+          只读聊天记录；「移除归档」只会从本机列表隐藏，不会改写引擎数据库。
+        </p>
+        {visibleArchives.map((item) => (
+          <div className="device-row" key={archiveKey(item)}>
+            <ClockIcon size={16} />
+            <div className="device-main">
+              <span className="device-name">{item.name}</span>
+              <span className="device-sub">{item.location}</span>
+            </div>
+            <div className="workspace-actions">
+              <button
+                type="button"
+                className="session-action"
+                onClick={() => setArchive(item)}
+              >
+                查看记录
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : null;
+
   return (
-    <div className="overlay" role="presentation" onMouseDown={onClose}>
-      <section
-        className="sheet overview"
+    <>
+      <div className="overlay" role="presentation" onMouseDown={onClose}>
+        <section
+          className="sheet overview"
         role="dialog"
         aria-modal="true"
         aria-label="概览"
@@ -596,9 +655,19 @@ export default function OverviewDialog({
         )}
 
         {workspaceSection}
+        {archiveSection}
 
         {snapshot?.hint && <p className="overview-hint">{snapshot.hint}</p>}
-      </section>
-    </div>
+        </section>
+      </div>
+
+      {archive && (
+        <ArchiveDialog
+          archive={archive}
+          onHidden={() => setHidden(readHiddenArchives())}
+          onClose={() => setArchive(null)}
+        />
+      )}
+    </>
   );
 }

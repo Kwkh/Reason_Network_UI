@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::backend::run_json;
 use crate::types::{
-    Attachment, ChatMessage, Conversation, DirectorySession, IncomingNotice, LocalSession, Member,
-    NetworkSummary, PausedSession, Snapshot,
+    ArchiveMessage, ArchiveSummary, Attachment, ChatMessage, Conversation, DirectorySession,
+    IncomingNotice, LocalSession, Member, NetworkSummary, PausedSession, Snapshot,
 };
 
 pub fn user_home() -> PathBuf {
@@ -712,6 +712,146 @@ pub fn list_networks() -> Result<Vec<NetworkSummary>, String> {
     Ok(out)
 }
 
+/// 主工作区和各独立工作区里的已解散 Network。
+///
+/// 引擎把解散记录写成 `kv` 的 `dissolved:<团队 id>`，值里仍保留团队名称；
+/// 这里只读扫描，不触碰 `network.db` 的其它内容。
+pub fn list_archives() -> Result<Vec<ArchiveSummary>, String> {
+    let mut homes: Vec<(Option<String>, PathBuf)> = vec![(None, primary_home())];
+    if let Ok(entries) = std::fs::read_dir(workspaces_root()) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() || !dir.join("network.db").is_file() {
+                continue;
+            }
+            let Some(name) = dir.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            homes.push((Some(name.to_string()), dir));
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (home_id, dir) in homes {
+        for archive in archives_in(&dir, home_id.as_deref()) {
+            // 同一个团队可能同时出现在主工作区和独立工作区，只保留第一份（主工作区优先）。
+            if seen.insert(archive.id.clone()) {
+                out.push(archive);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+fn archives_in(dir: &Path, home: Option<&str>) -> Vec<ArchiveSummary> {
+    let Ok(db) = open(dir) else {
+        return Vec::new();
+    };
+    if !has_table(&db, "kv") {
+        return Vec::new();
+    }
+    let Ok(mut stmt) = db.prepare(
+        "SELECT substr(key,11), json_extract(value,'$.meta.body.name')
+         FROM kv WHERE key LIKE 'dissolved:%'",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    rows.flatten()
+        .filter(|(id, _)| !id.trim().is_empty())
+        .map(|(id, name)| ArchiveSummary {
+            name: name
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| format!("Network {}", &id[..id.len().min(6)])),
+            id,
+            location: home
+                .map(|dir| format!("工作区 {dir}"))
+                .unwrap_or_else(|| "主工作区".into()),
+            home: home.map(str::to_string),
+        })
+        .collect()
+}
+
+/// 读取归档 Network 的只读聊天记录；最新 `limit` 条，按时间正序返回。
+pub fn archive_messages(
+    home: &Path,
+    network_id: &str,
+    limit: usize,
+) -> Result<Vec<ArchiveMessage>, String> {
+    let id = network_id.trim();
+    if id.is_empty() {
+        return Err("缺少 Network 标识。".into());
+    }
+    let db = open(home)?;
+    if !has_table(&db, "kv") {
+        return Err("这个 Network 不在本机归档中。".into());
+    }
+    let archived = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?1)",
+            [format!("dissolved:{id}")],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !archived {
+        return Err("这个 Network 不在本机归档中。".into());
+    }
+
+    let mut selects = Vec::new();
+    if has_table(&db, "messages") {
+        let files = if has_column(&db, "messages", "files") {
+            "files"
+        } else {
+            "NULL"
+        };
+        selects.push(format!(
+            "SELECT id,sent_at,sender,recipient,body,{files},0 FROM messages WHERE held=0"
+        ));
+    }
+    if has_table(&db, "workspace_sent") {
+        selects.push(
+            "SELECT id,sent_at,sender,recipient,body,files,1 FROM workspace_sent".to_string(),
+        );
+    }
+    if selects.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let limit = limit.clamp(1, 500) as i64;
+    let sql = format!(
+        "{} ORDER BY sent_at DESC LIMIT ?1",
+        selects.join(" UNION ALL ")
+    );
+    let mut stmt = db.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([limit], |row| {
+            Ok(ArchiveMessage {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                sender: row.get(2)?,
+                recipient: row.get(3)?,
+                body: row.get(4)?,
+                outgoing: row.get::<_, i64>(6)? != 0,
+                attachments: parse_files(row.get(5)?),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut out: Vec<ArchiveMessage> = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    // SQL 取的是最新 N 条（新到旧），界面按时间正序显示。
+    out.reverse();
+    Ok(out)
+}
+
 pub fn snapshot(home: &Path, local: Option<&str>, peer: Option<&str>) -> Result<Snapshot, String> {
     // 命令会按需拉起 daemon；先跑一次，既拿到身份，也让只读连接不会撞上正在恢复的 WAL。
     let team_json = run_json(home, &["team", "--json"]);
@@ -849,7 +989,8 @@ pub fn snapshot(home: &Path, local: Option<&str>, peer: Option<&str>) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_workspace_dir, parse_files};
+    use super::{archive_messages, archives_in, checked_workspace_dir, parse_files};
+    use rusqlite::Connection;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let stamp = std::time::SystemTime::now()
@@ -909,5 +1050,88 @@ mod tests {
         assert!(parse_files(Some("".into())).is_empty());
         assert!(parse_files(Some("{}".into())).is_empty());
         assert!(parse_files(Some("null".into())).is_empty());
+    }
+
+    #[test]
+    fn archives_come_from_dissolved_kv() {
+        let dir = scratch("archives");
+        let db = Connection::open(dir.join("network.db")).unwrap();
+        db.execute_batch(
+            r#"
+            CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO kv VALUES('team', '{"id":"LIVE"}');
+            INSERT INTO kv VALUES('dissolved:A1', '{"id":"A1","meta":{"body":{"name":"Old Net"}}}');
+            INSERT INTO kv VALUES('dissolved:B2', '{"id":"B2","meta":{"body":{}}}');
+            "#,
+        )
+        .unwrap();
+        drop(db);
+
+        let list = archives_in(&dir, None);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "A1");
+        assert_eq!(list[0].name, "Old Net");
+        assert_eq!(list[0].location, "主工作区");
+        assert!(list[0].home.is_none());
+        // 名称缺失时退回 id 前缀。
+        assert_eq!(list[1].id, "B2");
+        assert!(list[1].name.starts_with("Network "));
+
+        let workspace = archives_in(&dir, Some("ws-1"));
+        assert_eq!(workspace[0].location, "工作区 ws-1");
+        assert_eq!(workspace[0].home.as_deref(), Some("ws-1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_messages_merge_and_limit() {
+        let dir = scratch("archive-messages");
+        let db = Connection::open(dir.join("network.db")).unwrap();
+        db.execute_batch(
+            r#"
+            CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO kv VALUES('dissolved:A1', '{"id":"A1"}');
+            CREATE TABLE messages(
+                id TEXT PRIMARY KEY, sent_at INTEGER NOT NULL, sender TEXT NOT NULL,
+                recipient TEXT NOT NULL, body TEXT NOT NULL, files TEXT,
+                held INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE workspace_sent(
+                id TEXT PRIMARY KEY, sent_at INTEGER NOT NULL, sender TEXT NOT NULL,
+                recipient TEXT NOT NULL, body TEXT NOT NULL, files TEXT
+            );
+            INSERT INTO messages VALUES('m1', 100, 'bob/x@m', 'me/y@m', 'hi', NULL, 0);
+            INSERT INTO messages VALUES('held', 120, 'bob/x@m', 'me/y@m', 'spam', NULL, 1);
+            INSERT INTO messages VALUES('m2', 150, 'bob/x@m', 'me/y@m', 'file',
+                '{"dir":"01ARZ3NDEKTSV4RRFFQ69G5FAV","files":[{"name":"a.txt"}]}', 0);
+            INSERT INTO workspace_sent VALUES('s1', 200, 'me/y@m', 'bob/x@m', 'reply', '["b.txt"]');
+            "#,
+        )
+        .unwrap();
+        drop(db);
+
+        // 最新两条：s1(200)、m2(150)，按时间正序返回。
+        let latest = archive_messages(&dir, "A1", 2).unwrap();
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[0].id, "m2");
+        assert_eq!(latest[0].attachments[0].name, "a.txt");
+        assert_eq!(
+            latest[0].attachments[0].directory.as_deref(),
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        );
+        assert_eq!(latest[1].id, "s1");
+        assert!(latest[1].outgoing);
+        assert_eq!(latest[1].attachments[0].name, "b.txt");
+
+        let all = archive_messages(&dir, "A1", 100).unwrap();
+        assert_eq!(all.len(), 3); // held=1 的消息不计入
+        assert_eq!(all[0].id, "m1");
+
+        // 未归档的 Network 不能读取。
+        assert!(archive_messages(&dir, "missing", 10).is_err());
+        assert!(archive_messages(&dir, "  ", 10).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -15,8 +15,8 @@ use crate::attachments;
 use crate::daemon_ipc;
 use crate::store;
 use crate::types::{
-    AttachmentDraft, BackendInfo, JoinResult, NativeEntry, NetworkSummary, ParticipationBatch,
-    ParticipationFailure, SendOutcome, Snapshot,
+    ArchiveMessage, ArchiveSummary, AttachmentDraft, BackendInfo, JoinResult, NativeEntry,
+    NetworkSummary, ParticipationBatch, ParticipationFailure, SendOutcome, Snapshot,
 };
 
 /// 安装包内置的后台路径；由 `setup` 在启动时解析资源目录后写入。
@@ -695,6 +695,29 @@ pub async fn set_sessions_participation(
 pub async fn list_networks() -> Result<Vec<NetworkSummary>, String> {    let result = tauri::async_runtime::spawn_blocking(store::list_networks)
         .await
         .map_err(|error| error.to_string())?;
+    result
+}
+
+#[tauri::command]
+pub async fn list_archives() -> Result<Vec<ArchiveSummary>, String> {
+    let result = tauri::async_runtime::spawn_blocking(store::list_archives)
+        .await
+        .map_err(|error| error.to_string())?;
+    result
+}
+
+#[tauri::command]
+pub async fn archive_messages(
+    home: Option<String>,
+    network_id: String,
+    limit: Option<u32>,
+) -> Result<Vec<ArchiveMessage>, String> {
+    let dir = store::home_for(home.as_deref())?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        store::archive_messages(&dir, &network_id, limit.unwrap_or(200) as usize)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     result
 }
 

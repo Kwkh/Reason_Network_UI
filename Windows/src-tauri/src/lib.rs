@@ -55,6 +55,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             backend::list_networks,
+            backend::list_archives,
+            backend::archive_messages,
             backend::snapshot,
             backend::send_message,
             backend::inspect_attachments,

@@ -111,6 +111,17 @@ $env:REASON_NETWORK_CODEX_BIN = $codex
 - 「全部暂停 / 全部恢复」批量处理当前 Network 的本机会话，失败时显示原因；
 - 每行还可以把会话「接入 Network…」，接入后同时出现在多个 Network。
 
+## 已解散 Network 的记录
+
+概览里的「已解散 Network 的记录」来自各工作区 `network.db` 的 `kv` 中
+`dissolved:<团队 id>`，主工作区和独立工作区都会扫描。点「查看记录」只读合并
+`messages` 和 `workspace_sent` 的最新 200 条，按时间显示发送方 → 接收方、正文和
+附件名；不会打开收件箱，也不会改未读状态。
+
+「移除归档」只是在 WebView 的 `localStorage` 里记一笔隐藏项，引擎数据库里的聊天
+记录仍然保留。要彻底删除独立工作区的数据，仍用「工作区」里的删除（会先结束该
+工作区的 daemon）。
+
 ## 打包
 
 ```powershell
@@ -168,11 +179,12 @@ npm run tauri:build
   二进制文件传输。发件记录只保留文件名，只有收到的附件可以预览/另存。
 - 通知依赖应用的 AppUserModelID；未安装的开发构建可能显示为宿主进程名（如
   Windows PowerShell），安装包会显示 “Reason Network”。
-- 工作区支持新建/加入/切换/删除；归档未提供。删除会先结束该工作区的 daemon 再删目录，
-  主工作区和 `~/.reason` 其它数据不受影响。
+- 工作区支持新建/加入/切换/删除。删除会先结束该工作区的 daemon 再删目录，
+  主工作区和 `~/.reason` 其它数据不受影响。已解散 Network 的记录可以在概览里只读
+  查看；「移除归档」只从本机列表隐藏，不改写引擎数据库。
 - 工作区只接受原生 agent 会话（Codex、Claude Code、Gemini CLI、dsh）。概览「本机会话接入」可以把会话接入其它已加入的 Network（主工作区或独立工作区），接入后会话会同时出现在两边；`listen`/终端这类 `cli` 会话仍只能在主工作区登记。
-- 主工作区可以直接新建/加入 Network；独立工作区可在概览里新建、加入、切换和删除，
-  归档未提供（见 `../WINDOWS.md`）。
+- 主工作区可以直接新建/加入 Network；独立工作区可在概览里新建、加入、切换和删除
+  （见 `../WINDOWS.md`）。
 - Windows 的 Codex 控制套接字是 WinSock AF_UNIX：`resume_queued` 在阻塞线程里用
   `uds_windows` + 同步 WebSocket 客户端完成 `initialize`/`thread/resume`；连接失败时
   仍回落到“消息已排队，打开原线程即可继续”。客户端会自动发现 Store 版 Codex CLI；

@@ -67,7 +67,13 @@ Windows toast 需要 AppUserModelID：客户端启动时显式设置，安装包
 daemon 协议的 `set_session_participation`。这些操作没有 CLI 子命令，客户端直接连
 `\\.\pipe\reason-network-<FNV-1a(home)>` 发一行 JSON，并校验管道对端 PID 与
 `daemon.lock` 一致，因此不需要额外引擎补丁。工作区可以在概览里删除（两次确认，
-先结束该工作区 daemon 再删目录）；归档未提供。
+先结束该工作区 daemon 再删目录）。
+
+已解散的 Network 会写 `kv` 的 `dissolved:<团队 id>`。概览会扫描主工作区和所有独立
+工作区，列出这些归档；「查看记录」只读合并 `messages` 和 `workspace_sent`，按时间
+显示发送方、接收方、正文和附件名。「移除归档」只把这台机器上的列表项写进
+`localStorage` 隐藏，引擎数据库里的聊天记录仍然保留；要彻底删除独立工作区的数据，
+仍用「工作区」里的删除。
 
 ### 接入本机 Codex 并登记会话
 
@@ -133,9 +139,10 @@ Remove-Item Env:\REASON_NETWORK_HOME, Env:\REASON_NETWORK_LOCAL_PARTICIPATION
 仓库里提交的是开发用公钥（私钥只在 `%USERPROFILE%\.tauri\reason-network-windows.key`），
 正式发布前必须换成正式密钥并更新 `tauri.conf.json` 的 `pubkey`。
 
-当前限制：附件只支持 UTF-8 文本（不支持二进制），工作区归档未提供；工作区只接受
-原生 agent 会话（`listen`/终端会话仅限主工作区），概览里可以把本机会话接入其它
-已加入的 Network。Mac ↔ Windows 的实际验收仍按下方联调清单执行。
+当前限制：附件只支持 UTF-8 文本（不支持二进制）；归档只提供只读记录和本机列表
+隐藏，客户端不改写引擎数据库。工作区只接受原生 agent 会话（`listen`/终端会话仅限
+主工作区），概览里可以把本机会话接入其它已加入的 Network。Mac ↔ Windows 的实际
+验收仍按下方联调清单执行。
 
 ## 实现顺序
 

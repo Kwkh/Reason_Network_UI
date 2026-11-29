@@ -11,6 +11,26 @@ export interface NetworkSummary {
   primary: boolean;
 }
 
+/** 已解散 Network 的本机归档。 */
+export interface ArchiveSummary {
+  id: string;
+  name: string;
+  /** null 表示主工作区；否则是 ~/.reason/workspaces 下的目录名。 */
+  home: string | null;
+  location: string;
+}
+
+export interface ArchiveMessage {
+  id: string;
+  at: number;
+  sender: string;
+  recipient: string;
+  body: string;
+  /** true 表示来自 workspace_sent（本机发出）。 */
+  outgoing: boolean;
+  attachments: Attachment[];
+}
+
 /** 把本机会话接入 Network 后返回的地址。 */
 export interface JoinResult {
   networkId: string;
