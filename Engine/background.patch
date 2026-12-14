@@ -1,0 +1,154 @@
+diff --git a/src/client.rs b/src/client.rs
+index 2fcdd31..ad9c378 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -244,6 +244,9 @@ fn holder(path: &std::path::Path) -> Option<u32> {
+ }
+
+ async fn connect_or_start(start: bool) -> Result<ipc::Stream> {
++    if crate::paths::background_paused() {
++        bail!("Reason Network is paused. Resume it from Connect in the app.");
++    }
+     if let Ok(s) = ipc::connect().await {
+         return Ok(s);
+     }
+diff --git a/src/daemon/mod.rs b/src/daemon/mod.rs
+index 9a0e1b6..066bcdd 100644
+--- a/src/daemon/mod.rs
++++ b/src/daemon/mod.rs
+@@ -52,6 +52,11 @@ pub async fn run(service: bool) -> Result<()> {
+         crate::client::start_daemon(true)?;
+         return Ok(());
+     }
++    // launchd can reload a stopped job at login. Keep it offline until explicit resume.
++    while paths::background_paused() {
++        if !service { return Ok(()); }
++        tokio::time::sleep(Duration::from_secs(2)).await;
++    }
+     paths::ensure_home()?;
+     let lock = tokio::task::spawn_blocking(move || util::lock(&paths::lock(), service)).await??;
+     let Some(_lock) = lock else {
+@@ -86,6 +91,9 @@ pub async fn run(service: bool) -> Result<()> {
+     }
+     if !paths::managed_workspace() { tokio::spawn(crate::migrate::run(log)); }
+     tokio::spawn(daemon.clone().relays_loop());
++    if cfg!(target_os = "macos") {
++        tokio::spawn(daemon.clone().archive_windows());
++    }
+     #[cfg(target_os = "macos")]
+     tokio::spawn(daemon.clone().dsh_presence_loop());
+     if std::env::var_os("REASON_NETWORK_LOCAL_PARTICIPATION").is_none() && update::allowed(daemon.cfg.auto_update) {
+@@ -585,7 +593,7 @@ impl Daemon {
+     /// Keeps Reason's relay list fresh, unless the team runs its own relay. A new list applies at the next start.
+     async fn relays_loop(self: Arc<Self>) {
+         loop {
+-            if self.team_state().is_none_or(|t| t.meta.body.relay.is_none()) {
++            if self.team_state().is_some_and(|t| t.meta.body.relay.is_none()) {
+                 crate::relays::refresh().await;
+             }
+             tokio::time::sleep(crate::relays::EVERY).await;
+diff --git a/src/daemon/teamops.rs b/src/daemon/teamops.rs
+index 9286ed1..123ab82 100644
+--- a/src/daemon/teamops.rs
++++ b/src/daemon/teamops.rs
+@@ -113,6 +113,34 @@ impl Daemon {
+         }
+     }
+
++    // Peers retry at most a minute apart. Keep a full retry and handshake
++    // window, without leaving relay connections open between windows.
++    pub(super) async fn archive_windows(self: Arc<Self>) {
++        loop {
++            tokio::time::sleep(Duration::from_secs(120)).await;
++            if self.archive_listener(false).await {
++                tokio::time::sleep(Duration::from_secs(780)).await;
++                self.archive_listener(true).await;
++            }
++        }
++    }
++
++    async fn archive_listener(self: &Arc<Self>, open: bool) -> bool {
++        // A join may have replaced this archive during the sleep.
++        let _guard = self.net_lock.lock().await;
++        if self.team_id().is_some() || self.listener_state().is_none() {
++            return false;
++        }
++        if open {
++            if let Err(error) = self.start_net_now().await {
++                log(&format!("archive listener: {error}"));
++            }
++        } else {
++            self.stop_net_now().await;
++        }
++        true
++    }
++
+     pub(super) async fn start_net(self: &Arc<Self>) -> Result<()> {
+         let _one = self.net_lock.lock().await;
+         self.start_net_now().await
+@@ -819,6 +847,33 @@ mod tests {
+         assert!(offline.team_state().is_none());
+     }
+
++    #[tokio::test]
++    async fn archive_window_preserves_late_notice_and_skips_active_team() {
++        use super::super::test_daemon;
++        let owner = Arc::new(test_daemon(Config::default()));
++        let guest = Arc::new(test_daemon(Config::default()));
++        assert!(!owner.archive_listener(true).await);
++        let mut state = TeamState::found("old", "alice", "one", &owner.key);
++        state.put_member(&owner.key, guest.key.public(), "bob", "two", true);
++        guest.inner.lock().unwrap().team = Some(state.clone());
++        state.put_member(&owner.key, guest.key.public(), "bob", "two", false);
++        state.dissolved = Some(team::Signed::new(true, &owner.key, &state.id, "dissolved"));
++        owner.end_membership(&mut owner.inner.lock().unwrap(), &state, false).unwrap();
++        assert!(owner.archive_listener(true).await);
++        assert!(owner.net().is_some());
++        assert!(owner.archive_listener(false).await);
++        assert!(owner.net().is_none());
++        assert!(owner.archive_listener(true).await);
++        let listener = owner.net().unwrap();
++        owner.inner.lock().unwrap().team = Some(TeamState::found("new", "alice", "one", &owner.key));
++        assert!(!owner.archive_listener(false).await);
++        assert!(!owner.archive_listener(true).await);
++        assert!(Arc::ptr_eq(&listener, &owner.net().unwrap()));
++        owner.stop_net_now().await;
++        guest.merge_state(&owner.archived_state(&state.id, &guest.key.public()).unwrap());
++        assert!(guest.team_id().is_none());
++    }
++
+     #[test]
+     fn a_sign_in_never_joins_with_a_code() {
+         let code = invite::generate();
+diff --git a/src/net.rs b/src/net.rs
+index e48d802..4dd139e 100644
+--- a/src/net.rs
++++ b/src/net.rs
+@@ -1014,7 +1014,9 @@ impl Net {
+             }
+             let Some(daemon) = self.daemon.upgrade().filter(|_| !self.endpoint.is_closed()) else { return };
+             let p = daemon.presence().await;
+-            if last.as_ref() != Some(&p) || sent.elapsed() > Duration::from_secs(60) {
++            // Changes still go out immediately. Only slow unchanged empty directories.
++            let refresh = if p.sessions.is_empty() { 180 } else { 60 };
++            if last.as_ref() != Some(&p) || sent.elapsed() > Duration::from_secs(refresh) {
+                 self.broadcast(&Wire::Presence { presence: p.clone() });
+                 last = Some(p);
+                 sent = Instant::now();
+diff --git a/src/paths.rs b/src/paths.rs
+index 1d8703e..fd09c6b 100644
+--- a/src/paths.rs
++++ b/src/paths.rs
+@@ -30,6 +30,12 @@ fn legacy_env(name: &str) -> String {
+
+ pub fn managed_workspace() -> bool { home().parent() == Some(user_home().join(".reason/workspaces").as_path()) }
+
++pub fn background_paused() -> bool {
++    cfg!(target_os = "macos")
++        && (managed_workspace() || home() == default_home())
++        && user_home().join(".reason/background-paused").exists()
++}
++
+ fn default_home() -> PathBuf {
+     user_home().join(".reason").join("network")
+ }

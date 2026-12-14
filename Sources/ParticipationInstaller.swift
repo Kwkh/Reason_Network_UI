@@ -86,6 +86,72 @@ struct ParticipationInstaller: Sendable {
         return try !db.rows("SELECT 1 FROM kv WHERE key='team' AND json_extract(value,'$.id') IS NOT NULL").isEmpty
     }
 
+    private var pauseFile: URL { home.appendingPathComponent(".reason/background-paused") }
+    var paused: Bool { FileManager.default.fileExists(atPath: pauseFile.path) }
+    var resumeOnLaunch: Bool { (try? Data(contentsOf: pauseFile)) == Data("until-launch".utf8) }
+
+    private func installationLock() async throws -> Int32 {
+        try FileManager.default.createDirectory(at: backendFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let lock = open(backendFolder.appendingPathComponent("upgrade.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { throw POSIXError(.EACCES) }
+        var acquired = false
+        defer { if !acquired { close(lock) } }
+        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR else { throw POSIXError(.EIO) }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        acquired = true
+        return lock
+    }
+
+    func pauseBackground(untilLaunch: Bool) async throws {
+        do { try await stopServices(untilLaunch: untilLaunch) }
+        catch {
+            if paused { try await resumeBackground() }
+            throw error
+        }
+    }
+
+    private func stopServices(untilLaunch: Bool) async throws {
+        let lock = try await installationLock()
+        defer { close(lock) }
+        guard !paused, configured else { return }
+        try FileManager.default.createDirectory(at: pauseFile.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let names = [label] + (try workspaceJobs())
+        for name in names {
+            let root = stateRoot(name)
+            if try hasMembership(root), try await isLoaded(name) {
+                try SessionHandoff(home: home, root: root, socket: SessionSocket(socketURL: NetworkPaths.socket(in: root))).capture()
+            }
+        }
+        try Data((untilLaunch ? "until-launch" : "manual").utf8).write(to: pauseFile, options: .atomic)
+        for name in names where try await isLoaded(name) {
+            _ = try await SetupCommand.run(launchctl, ["bootout", domain + "/" + name], home: home).checked()
+        }
+        for name in names {
+            let root = stateRoot(name)
+            for _ in 0..<20 {
+                if Self.capabilities(in: root, onlyFrom: nil) == nil { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            if Self.capabilities(in: root, onlyFrom: nil) != nil {
+                throw NetworkError("后台仍在运行，请稍后重试。")
+            }
+        }
+    }
+
+    func resumeBackground() async throws {
+        if paused { try FileManager.default.removeItem(at: pauseFile) }
+        try await activate()
+    }
+
+    private func hasArchive(_ root: URL) throws -> Bool {
+        let file = root.appendingPathComponent("network.db")
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        return try !SQLiteStore(file, readOnly: true).rows("SELECT 1 FROM kv WHERE key LIKE 'dissolved:%' LIMIT 1").isEmpty
+    }
+
     func needsUpdate() async throws -> Bool {
         if let previous = installation, previous.appBuild > appBuild { return false }
         let target = destination(for: SHA256.hash(data: try Data(contentsOf: binary, options: .mappedIfSafe)))
@@ -94,7 +160,7 @@ struct ParticipationInstaller: Sendable {
             if (definition["ProgramArguments"] as? [String])?.first != target.path { return true }
             if probe(stateRoot(name), target) { continue }
             if name == label { return true }
-            if try hasMembership(stateRoot(name)) { return true }
+            if try hasMembership(stateRoot(name)) || hasArchive(stateRoot(name)) { return true }
             if try await isLoaded(name) { return true }
             if FileManager.default.fileExists(atPath: NetworkPaths.socket(in: stateRoot(name)).path),
                Self.capabilities(in: stateRoot(name), onlyFrom: nil) != nil { return true }
@@ -157,13 +223,9 @@ struct ParticipationInstaller: Sendable {
         let daemon = destination(for: digest)
         let folder = daemon.deletingLastPathComponent()
         try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let lock = open(backendFolder.appendingPathComponent("upgrade.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard lock >= 0 else { throw POSIXError(.EACCES) }
+        let lock = try await installationLock()
         defer { close(lock) }
-        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK || errno == EINTR else { throw POSIXError(.EIO) }
-            try await Task.sleep(for: .milliseconds(200))
-        }
+        guard !paused else { return }
         let previous = installation
         if let previous, previous.appBuild > appBuild { return }
         if !manager.fileExists(atPath: daemon.path) {
@@ -217,8 +279,19 @@ struct ParticipationInstaller: Sendable {
         }
         let loaded = try await isLoaded(name)
         let serving = Self.capabilities(in: root, onlyFrom: nil) != nil
-        let shouldRun = try isPrimary || loaded || serving || hasMembership(root)
+        let shouldRun = try isPrimary || loaded || serving || hasMembership(root) || hasArchive(root)
         if !shouldRun && expectedPath { return }
+        if expectedPath && !loaded && !serving {
+            try await bootstrap(file)
+            for _ in 0..<40 {
+                if probe(root, daemon) {
+                    try handoff.restore(using: daemon)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            throw NetworkError("后台未确认连接恢复功能。")
+        }
         if serving { try handoff.capture() }
         updated["ProgramArguments"] = [daemon.path, "daemon", "--service"]
         var env = updated["EnvironmentVariables"] as? [String: String] ?? [:]

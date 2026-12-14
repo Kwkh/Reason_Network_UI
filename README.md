@@ -16,6 +16,14 @@ SwiftUI 原生消息控制台。界面不使用 WebView，不启动浏览器、H
 
 同时支持 `~/.local/bin/reason-network` 和官方 Reason CLI 的 `~/.reason/bin/reason-network`；配置时保留已有同版本 CLI，并备份原登录服务。App 不创建 UI 专属会话，不迁移旧机器的会话或聊天缓存。dsh 会话首次切换即时推送时，App 会在需要时补装唤醒插件并向后台确认该对话的生效模式。
 
+### 后台运行
+
+默认情况下，退出 App 后后台继续运行。需要暂时离线时，在 **Connect** 菜单选择「停止所有 Network 后台」。暂停期间，本机所有 Network 都无法收发消息或唤醒会话。重新打开 App 后选择「启动后台」即可恢复。
+
+勾选「退出 App 时停止后台」后，使用 ⌘Q 退出会停止后台，下次打开 App 时自动启动。仅关闭窗口不会触发此选项。若只想断开当前 Network 的会话，请使用「全部断开」。
+
+已解散的 Network 每 15 分钟集中联网约 2 分钟，供此前离线的成员同步解散通知。
+
 ### Codex 桌面版兼容性
 
 在 macOS 上，Reason Network 默认优先使用 ChatGPT 或 Codex 桌面 App 随附的 Codex CLI。即使终端的 `codex --version` 显示了更新的独立版本，后台也可能仍在使用桌面 App 内置的版本。

@@ -377,3 +377,9 @@
 "将清除这台 Mac 上「%@」中，会话「%@」与所有联系人的聊天记录。此操作无法撤销。" = "This clears chats with all contacts for this session in “%1$@” on this Mac. Session: “%2$@”. This cannot be undone.";
 
 "无法启动 Codex 命令行工具。" = "Unable to start the Codex CLI.";
+"所有 Network 已暂停" = "All Networks Paused";
+"恢复后台后才能收发消息和唤醒会话。" = "Start the background service to send and receive messages and wake sessions.";
+"启动后台" = "Start Background Service";
+"停止所有 Network 后台" = "Stop All Network Services";
+"退出 App 时停止后台" = "Stop Background Service on Quit";
+"后台仍在运行，请稍后重试。" = "Service is still running. Try again shortly.";

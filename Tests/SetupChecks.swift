@@ -163,6 +163,14 @@ else:
         olderApp.binary = executable // different bundled bytes, as in an older disk image
         try await olderApp.activate()
         try expect(try Data(contentsOf: log) == repairedLog, "opening an older app cannot roll back the newer backend")
+        for auto in [false, true] {
+            try await installer.pauseBackground(untilLaunch: auto)
+            try expect(installer.paused && installer.resumeOnLaunch == auto, "manual vs quit pause persists")
+            try await installer.activate()
+            try expect(!fm.fileExists(atPath: home.appendingPathComponent("running").path), "upgrade cannot resume a paused service")
+            try await installer.resumeBackground()
+            try expect(!installer.paused && fm.fileExists(atPath: home.appendingPathComponent("running").path), "resume restores service")
+        }
         let setupArguments = try JSONDecoder().decode([String].self, from: Data(contentsOf: home.appendingPathComponent("setup-args.json")))
         try expect(setupArguments == ["--cli", executable.path, "--no-service"] && (try Data(contentsOf: plist)) == data, "repair retains participation daemon")
         try await service.join(invitation: token, name: "fixture")

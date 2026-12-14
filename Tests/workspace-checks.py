@@ -224,6 +224,17 @@ with tempfile.TemporaryDirectory(prefix="rn-ws-", dir="/tmp") as temp:
     try:
         a.mkdir(parents=True, exist_ok=True)
         (a/"config.toml").write_text(f'[folders]\n{json.dumps(str(home / "blocked"))} = "off"\n')
+        pause = home / ".reason/background-paused"
+        pause.write_text("manual")
+        for root in [a, b]:
+            env = dict(HOME=temp, PATH="/usr/bin:/bin", REASON_NETWORK_HOME=str(root),
+                       REASON_NETWORK_NO_SERVICE="1", REASON_NETWORK_NO_TRAY="1")
+            subprocess.run([binary, "daemon"], env=env, timeout=5, check=True)
+            result = subprocess.run([binary, "who", "--json"], env=env, timeout=5, capture_output=True)
+            assert result.returncode != 0 and b"paused" in result.stderr + result.stdout, result
+            assert not (root/"network.sock").exists()
+        pause.unlink()
+        print("PASS: paused primary and workspace refuse implicit and explicit daemon starts")
         team_a = create(a,"Orange")
         for name in ["alpha","beta"]:
             hook(a,name)
