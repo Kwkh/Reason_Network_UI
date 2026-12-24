@@ -107,16 +107,22 @@ struct ReasonNetworkApp: App {
         .commands {
             SidebarCommands()
             CommandMenu("Connect") {
-                ConnectionMenuItems(model: workspaces.current).disabled(background.busy || background.paused)
+                ConnectionMenuItems(model: workspaces.current)
+                    .labelStyle(.titleAndIcon)
+                    .disabled(background.busy || background.paused)
                 Divider()
                 Button(L10n.text(background.paused ? "启动后台" : "停止所有 Network 后台"),
                        systemImage: background.paused ? "play.circle" : "stop.circle") {
                     Task { _ = await background.change(stop: !background.paused) }
-                }.disabled(background.busy || (!background.paused && !background.installer.configured))
+                }
+                .labelStyle(.titleAndIcon)
+                .disabled(background.busy || (!background.paused && !background.installer.configured))
                 Toggle(L10n.text("退出 App 时停止后台"), isOn: $stopWhenQuitting)
             }
             CommandMenu("Receive") {
-                ReceiveMenuItems(model: workspaces.current).disabled(background.busy || background.paused)
+                ReceiveMenuItems(model: workspaces.current)
+                    .labelStyle(.titleAndIcon)
+                    .disabled(background.busy || background.paused)
             }
             CommandGroup(replacing: .newItem) { }
             CommandGroup(after: .toolbar) {

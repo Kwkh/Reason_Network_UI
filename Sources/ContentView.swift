@@ -265,6 +265,7 @@ struct ContentView: View {
                                 pickerConversation = model.conversationKey
                                 pickingFiles = true
                             }
+                            .labelStyle(.titleAndIcon)
                             Toggle(L10n.text("在对方电脑上弹窗提醒"), isOn: $model.options.notify)
                         } label: {
                             Image(systemName: model.options.notify ? "bell.fill" : "plus")
@@ -692,6 +693,8 @@ private struct LocalSessionChoices: View {
                     Text(session.title + (session.restriction.map { " · " + $0.title } ?? ""))
                 } icon: { presence.menuImage }
             }
+            // macOS 27 can hide menu images by default. These icons convey session state.
+            .labelStyle(.titleAndIcon)
             .accessibilityLabel(L10n.format("%@，%@", session.title, L10n.text(presence.rawValue)))
             .help(session.name)
         }
@@ -770,6 +773,7 @@ private struct ConversationSidebar: View {
                     Button(role: .destructive) {
                         senderDeletion = SenderDeletion(network: network, team: directory.team ?? network, sender: sender)
                     } label: { Label(L10n.text("删除此会话的本机记录"), systemImage: "trash") }
+                    .labelStyle(.titleAndIcon)
                 }
             } label: {
                 Text(title)

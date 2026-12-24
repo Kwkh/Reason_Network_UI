@@ -132,11 +132,14 @@ private struct WorkspaceOverviewPage: View {
                         if item.id == workspaces.selection?.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
+                    .labelStyle(.titleAndIcon)
                 }
                 Divider()
                 ArchiveChoices(items: workspaces.archives, selection: $archive)
                 Button(L10n.text("新建 Network"), systemImage: "plus") { adding = .create }
+                    .labelStyle(.titleAndIcon)
                 Button(L10n.text("加入 Network"), systemImage: "link") { adding = .join }
+                    .labelStyle(.titleAndIcon)
             } label: {
                 Text(workspaces.selection?.name ?? model.directory?.team ?? L10n.text("选择 Network"))
                     .font(.title.weight(.semibold)).lineLimit(1).truncationMode(.tail)
